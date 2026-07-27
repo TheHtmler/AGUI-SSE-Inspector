@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "AG-UI SSE Inspector",
+  "version": "1.1.0",
+  "description": "DevTools panel for inspecting and aggregating AG-UI protocol SSE streams",
+  "devtools_page": "devtools/devtools.html",
+  "permissions": [],
+  "host_permissions": ["<all_urls>"],
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["injected.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true,
+      "match_about_blank": true
+    }
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

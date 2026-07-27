@@ -1,0 +1,910 @@
+// ============================================================
+// AG-UI SSE Inspector - Panel Logic
+// ============================================================
+
+// --- State ---
+const state = {
+  events: [],           // All captured SSE events
+  connections: [],      // SSE connection URLs
+  selectedEvent: null,  // Currently selected event index
+  activeTab: 'events',
+  filterType: '',
+  filterConnection: '',
+  searchQuery: '',
+};
+
+// --- Event Type Classification ---
+const TYPE_CATEGORIES = {
+  RUN_STARTED: 'lifecycle', RUN_FINISHED: 'lifecycle', RUN_ERROR: 'lifecycle',
+  STEP_STARTED: 'lifecycle', STEP_FINISHED: 'lifecycle',
+  TEXT_MESSAGE_START: 'text', TEXT_MESSAGE_CONTENT: 'text', TEXT_MESSAGE_END: 'text',
+  TEXT_MESSAGE_CHUNK: 'text',
+  TOOL_CALL_START: 'tool', TOOL_CALL_ARGS: 'tool', TOOL_CALL_END: 'tool',
+  TOOL_CALL_RESULT: 'tool', TOOL_CALL_CHUNK: 'tool',
+  STATE_SNAPSHOT: 'state', STATE_DELTA: 'state', MESSAGES_SNAPSHOT: 'state',
+  REASONING_START: 'reasoning', REASONING_MESSAGE_START: 'reasoning',
+  REASONING_MESSAGE_CONTENT: 'reasoning', REASONING_MESSAGE_END: 'reasoning',
+  REASONING_MESSAGE_CHUNK: 'reasoning', REASONING_END: 'reasoning',
+  REASONING_ENCRYPTED_VALUE: 'reasoning',
+  ACTIVITY_SNAPSHOT: 'other', ACTIVITY_DELTA: 'other',
+  RAW: 'other', CUSTOM: 'other',
+  STREAM_ERROR: 'lifecycle', STREAM_DISCONNECT: 'lifecycle',
+};
+
+function getTypeCategory(type) {
+  return TYPE_CATEGORIES[type] || 'other';
+}
+
+function getEventSummary(event) {
+  const data = event.data;
+  switch (data.type) {
+    case 'RUN_STARTED': return `thread:${shorten(data.threadId)} run:${shorten(data.runId)}`;
+    case 'RUN_FINISHED': return `run:${shorten(data.runId)}`;
+    case 'RUN_ERROR': return data.message || data.code || '';
+    case 'TEXT_MESSAGE_START': return `msg:${shorten(data.messageId)} role:${data.role || '?'}`;
+    case 'TEXT_MESSAGE_CONTENT': return truncate(data.delta, 40);
+    case 'TEXT_MESSAGE_END': return `msg:${shorten(data.messageId)}`;
+    case 'TOOL_CALL_START': return `${data.toolCallName || '?'} id:${shorten(data.toolCallId)}`;
+    case 'TOOL_CALL_ARGS': return truncate(typeof data.delta === 'string' ? data.delta : JSON.stringify(data.delta), 40);
+    case 'TOOL_CALL_END': return `id:${shorten(data.toolCallId)}`;
+    case 'TOOL_CALL_RESULT': return truncate(typeof data.content === 'string' ? data.content : JSON.stringify(data.content), 40);
+    case 'STATE_SNAPSHOT': return `keys:${Object.keys(data.snapshot || {}).length}`;
+    case 'STATE_DELTA': return `ops:${(data.delta || []).length}`;
+    case 'MESSAGES_SNAPSHOT': return `msgs:${(data.messages || []).length}`;
+    case 'REASONING_MESSAGE_CONTENT': return truncate(data.delta, 40);
+    case 'ACTIVITY_SNAPSHOT': return `${data.activityType || ''} msg:${shorten(data.messageId)}`;
+    case 'ACTIVITY_DELTA': return `ops:${(data.patch || []).length}`;
+    case 'STREAM_ERROR': return data.error || '';
+    case 'STREAM_DISCONNECT': return `reason:${data.reason || '?'}`;
+    default: return '';
+  }
+}
+
+function shorten(s) {
+  if (!s) return '?';
+  return s.length > 8 ? s.slice(0, 8) + '..' : s;
+}
+
+function truncate(s, max) {
+  if (!s) return '';
+  return s.length > max ? s.slice(0, max) + '...' : s;
+}
+
+
+// Hook health is owned by devtools.js; the panel only observes it.
+const HEALTH_CHECK_CODE = `(function(){
+  return JSON.stringify({
+    fetchHooked: !!(window.fetch && window.fetch.__AGUI_HOOKED__),
+    esHooked: !!(window.EventSource && window.EventSource.__AGUI_HOOKED__),
+    queueExists: !!window.__AGUI_SSE_QUEUE__
+  });
+})()`;
+
+function setHookStatus(healthy) {
+  const dot = document.getElementById('hookStatus');
+  if (dot) {
+    dot.className = 'hook-status ' + (healthy ? 'hook-ok' : 'hook-lost');
+    dot.title = healthy ? 'Hook active' : 'Hook lost — devtools.js will re-inject';
+  }
+}
+
+// --- Queue polling ---
+// devtools.js installs and maintains the page-side hook; this panel only
+// drains the queue while it's open and reflects hook health in the statusbar.
+function setupNetworkListener() {
+  function checkHookHealth() {
+    chrome.devtools.inspectedWindow.eval(HEALTH_CHECK_CODE, (result, err) => {
+      if (err) {
+        setHookStatus(false);
+        return;
+      }
+      try {
+        const health = JSON.parse(result);
+        setHookStatus(!!(health.fetchHooked && health.queueExists));
+      } catch (_) {
+        setHookStatus(false);
+      }
+    });
+  }
+
+  // Initial + periodic health probe (display only — devtools.js handles recovery).
+  checkHookHealth();
+  setInterval(checkHookHealth, 2000);
+
+  // Poll the page's event queue with adaptive interval
+  const POLL_FAST = 100;
+  const POLL_SLOW = 500;
+  const BATCH_SIZE = 200;
+  let pollTimer = null;
+
+  function poll() {
+    chrome.devtools.inspectedWindow.eval(
+      `(function() {
+        var q = window.__AGUI_SSE_QUEUE__;
+        if (!q || q.length === 0) return null;
+        var batch = q.splice(0, ${BATCH_SIZE});
+        var overflow = q.__overflow || 0;
+        if (overflow) { q.__overflow = 0; }
+        return JSON.stringify({ items: batch, overflow: overflow, remaining: q.length });
+      })()`,
+      (result, err) => {
+        let nextInterval = POLL_SLOW;
+
+        if (err) {
+          console.warn('[AG-UI] Poll error:', err);
+          pollTimer = setTimeout(poll, POLL_SLOW);
+          return;
+        }
+
+        if (result) {
+          try {
+            const data = JSON.parse(result);
+            let changed = false;
+
+            if (data.overflow > 0) {
+              console.warn(`[AG-UI] Queue overflow: ${data.overflow} events dropped`);
+            }
+
+            for (const msg of data.items) {
+              if (msg.msgType === 'connection') {
+                if (!state.connections.includes(msg.connId)) {
+                  state.connections.push(msg.connId);
+                  updateConnectionFilter();
+                }
+              } else if (msg.msgType === 'event') {
+                state.events.push({
+                  index: state.events.length,
+                  data: msg.event,
+                  connection: msg.connId,
+                  timestamp: msg.timestamp || Date.now(),
+                });
+                changed = true;
+              } else if (msg.msgType === 'error') {
+                console.warn(`[AG-UI] Stream error [${msg.connId}]:`, msg.error);
+                state.events.push({
+                  index: state.events.length,
+                  data: { type: 'STREAM_ERROR', error: msg.error, connId: msg.connId },
+                  connection: msg.connId,
+                  timestamp: msg.timestamp || Date.now(),
+                });
+                changed = true;
+              } else if (msg.msgType === 'disconnect') {
+                state.events.push({
+                  index: state.events.length,
+                  data: { type: 'STREAM_DISCONNECT', reason: msg.reason, connId: msg.connId },
+                  connection: msg.connId,
+                  timestamp: msg.timestamp || Date.now(),
+                });
+                changed = true;
+              }
+            }
+
+            if (changed) {
+              renderEventList();
+              renderAggregated();
+            }
+            updateStatusbar();
+
+            // Fast poll if there are remaining items in queue
+            nextInterval = data.remaining > 0 ? POLL_FAST : POLL_SLOW;
+          } catch (e) {
+            console.warn('[AG-UI] Poll parse error:', e);
+          }
+        }
+
+        pollTimer = setTimeout(poll, nextInterval);
+      }
+    );
+  }
+
+  poll();
+}
+
+// Best-effort pretty-format for malformed/incomplete JSON strings
+function prettyFormatRawJSON(str) {
+  let result = '';
+  let indent = 0;
+  let inString = false;
+  let escape = false;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (escape) { result += ch; escape = false; continue; }
+    if (ch === '\\' && inString) { result += ch; escape = true; continue; }
+    if (ch === '"') { inString = !inString; result += ch; continue; }
+    if (inString) { result += ch; continue; }
+    if (ch === '{' || ch === '[') {
+      indent++;
+      result += ch + '\n' + '  '.repeat(indent);
+    } else if (ch === '}' || ch === ']') {
+      indent = Math.max(0, indent - 1);
+      result += '\n' + '  '.repeat(indent) + ch;
+    } else if (ch === ',') {
+      result += ch + '\n' + '  '.repeat(indent);
+    } else if (ch === ':') {
+      result += ': ';
+    } else if (ch !== ' ' && ch !== '\n' && ch !== '\r' && ch !== '\t') {
+      result += ch;
+    } else if (result.length > 0 && result[result.length - 1] !== ' ') {
+      result += ch;
+    }
+  }
+  return result;
+}
+
+// --- JSON Syntax Highlighting ---
+function renderJSON(obj, depth = 0, maxDepth = 20) {
+  if (depth > maxDepth) return '<span class="json-string">[depth limit]</span>';
+
+  if (obj === null) return '<span class="json-null">null</span>';
+  if (obj === undefined) return '<span class="json-null">undefined</span>';
+
+  const type = typeof obj;
+  if (type === 'string') {
+    // Auto-detect and expand JSON-encoded strings
+    const trimmed = obj.trim();
+    if (trimmed.length > 1 && (trimmed[0] === '{' || trimmed[0] === '[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (typeof parsed === 'object' && parsed !== null) {
+          return renderJSON(parsed, depth, maxDepth);
+        }
+      } catch {
+        // JSON parse failed (malformed/incomplete), pretty-format the string
+        return `<pre class="json-raw-pre">${escapeHTML(prettyFormatRawJSON(trimmed))}</pre>`;
+      }
+    }
+    return `<span class="json-string">"${escapeHTML(obj)}"</span>`;
+  }
+  if (type === 'number') return `<span class="json-number">${obj}</span>`;
+  if (type === 'boolean') return `<span class="json-boolean">${obj}</span>`;
+
+  if (Array.isArray(obj)) {
+    if (obj.length === 0) return '<span class="json-bracket">[]</span>';
+    const id = 'j' + Math.random().toString(36).slice(2, 8);
+    const items = obj.map((v, i) => {
+      const comma = i < obj.length - 1 ? '<span class="json-comma">,</span>' : '';
+      return `<div>${renderJSON(v, depth + 1, maxDepth)}${comma}</div>`;
+    }).join('');
+    const preview = `[${obj.length} items]`;
+    return `<span class="json-toggle" data-json-toggle></span><span class="json-bracket">[</span><span class="json-collapsed-preview">${preview}</span><div class="json-collapsible" id="${id}">${items}</div><span class="json-bracket">]</span>`;
+  }
+
+  if (type === 'object') {
+    const keys = Object.keys(obj);
+    if (keys.length === 0) return '<span class="json-bracket">{}</span>';
+    const id = 'j' + Math.random().toString(36).slice(2, 8);
+    const items = keys.map((k, i) => {
+      const comma = i < keys.length - 1 ? '<span class="json-comma">,</span>' : '';
+      return `<div><span class="json-key">"${escapeHTML(k)}"</span>: ${renderJSON(obj[k], depth + 1, maxDepth)}${comma}</div>`;
+    }).join('');
+    const preview = `{${keys.length} keys}`;
+    return `<span class="json-toggle" data-json-toggle></span><span class="json-bracket">{</span><span class="json-collapsed-preview">${preview}</span><div class="json-collapsible" id="${id}">${items}</div><span class="json-bracket">}</span>`;
+  }
+
+  return escapeHTML(String(obj));
+}
+
+// Event delegation for JSON tree toggle (CSP-safe, no inline onclick)
+document.addEventListener('click', function(e) {
+  const el = e.target.closest('[data-json-toggle]');
+  if (!el) return;
+  el.classList.toggle('collapsed');
+  const collapsible = el.parentElement.querySelector('.json-collapsible');
+  if (collapsible) collapsible.classList.toggle('hidden');
+});
+
+function escapeHTML(s) {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// --- Event List Rendering ---
+function getFilteredEvents() {
+  return state.events.filter(evt => {
+    if (state.filterType && evt.data.type !== state.filterType) return false;
+    if (state.filterConnection && evt.connection !== state.filterConnection) return false;
+    if (state.searchQuery) {
+      const json = JSON.stringify(evt.data).toLowerCase();
+      if (!json.includes(state.searchQuery.toLowerCase())) return false;
+    }
+    return true;
+  });
+}
+
+function renderEventList() {
+  const list = document.getElementById('eventList');
+  const filtered = getFilteredEvents();
+
+  list.innerHTML = filtered.map(evt => {
+    const cat = getTypeCategory(evt.data.type);
+    const selected = state.selectedEvent === evt.index ? ' selected' : '';
+    const summary = getEventSummary(evt);
+    const time = new Date(evt.timestamp).toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+    return `<div class="event-item${selected}" data-index="${evt.index}">
+      <span class="event-index">#${evt.index + 1}</span>
+      <span class="event-type-badge type-${cat}">${evt.data.type}</span>
+      <span class="event-summary">${escapeHTML(summary)}</span>
+      <span class="event-time">${time}</span>
+    </div>`;
+  }).join('');
+
+  // Re-attach click handlers
+  list.querySelectorAll('.event-item').forEach(el => {
+    el.addEventListener('click', () => {
+      const index = parseInt(el.dataset.index);
+      selectEvent(index);
+    });
+  });
+
+  document.getElementById('eventCount').textContent = `${state.events.length} events`;
+}
+
+function selectEvent(index) {
+  state.selectedEvent = index;
+  const evt = state.events[index];
+
+  // Update selection highlight
+  document.querySelectorAll('.event-item').forEach(el => {
+    el.classList.toggle('selected', parseInt(el.dataset.index) === index);
+  });
+
+  // Show detail
+  const placeholder = document.getElementById('detailPlaceholder');
+  const content = document.getElementById('detailContent');
+  placeholder.style.display = 'none';
+  content.style.display = 'block';
+  content.innerHTML = `<div class="json-tree">${renderJSON(evt.data)}</div>`;
+}
+
+// --- Delta Aggregation Engine ---
+function computeAggregated() {
+  const groups = [];
+  const textMessages = {};   // messageId -> { start, deltas, end, events }
+  const toolCalls = {};      // toolCallId -> { start, deltas, end, result, events }
+  const reasoning = {};      // messageId -> { start, deltas, end, events }
+  let stateSnapshot = null;
+  const stateDeltas = [];
+  let activitySnapshots = {}; // messageId -> snapshot
+  const activityDeltas = {};  // messageId -> [deltas]
+
+  // Apply connection filter to avoid merging duplicates from multiple connections
+  const events = state.filterConnection
+    ? state.events.filter(e => e.connection === state.filterConnection)
+    : state.events;
+
+  // Deduplicate: skip events with same type + id + delta from different connections
+  const seen = new Set();
+  for (const evt of events) {
+    const d = evt.data;
+    // Deduplicate events from multiple connections with same content
+    const dedupKey = d.type + '|' + (d.messageId || d.toolCallId || '') + '|' + evt.timestamp;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+
+    // Use connection-scoped keys to isolate data from different SSE connections
+    const conn = evt.connection || '';
+    switch (d.type) {
+      case 'TEXT_MESSAGE_START':
+        textMessages[conn + '|' + d.messageId] = { start: d, deltas: [], end: null, events: [evt] };
+        break;
+      case 'TEXT_MESSAGE_CONTENT': {
+        const k = conn + '|' + d.messageId;
+        if (textMessages[k]) {
+          textMessages[k].deltas.push(d.delta);
+          textMessages[k].events.push(evt);
+        }
+        break;
+      }
+      case 'TEXT_MESSAGE_END': {
+        const k = conn + '|' + d.messageId;
+        if (textMessages[k]) {
+          textMessages[k].end = d;
+          textMessages[k].events.push(evt);
+        }
+        break;
+      }
+      case 'TOOL_CALL_START':
+        toolCalls[conn + '|' + d.toolCallId] = { start: d, deltas: [], end: null, result: null, events: [evt] };
+        break;
+      case 'TOOL_CALL_ARGS': {
+        const k = conn + '|' + d.toolCallId;
+        if (toolCalls[k]) {
+          toolCalls[k].deltas.push(d.delta);
+          toolCalls[k].events.push(evt);
+        }
+        break;
+      }
+      case 'TOOL_CALL_END': {
+        const k = conn + '|' + d.toolCallId;
+        if (toolCalls[k]) {
+          toolCalls[k].end = d;
+          toolCalls[k].events.push(evt);
+        }
+        break;
+      }
+      case 'TOOL_CALL_RESULT': {
+        const k = conn + '|' + d.toolCallId;
+        if (toolCalls[k]) {
+          toolCalls[k].result = d;
+          toolCalls[k].events.push(evt);
+        }
+        break;
+      }
+      case 'REASONING_MESSAGE_START':
+        reasoning[conn + '|' + d.messageId] = { start: d, deltas: [], end: null, events: [evt] };
+        break;
+      case 'REASONING_MESSAGE_CONTENT': {
+        const k = conn + '|' + d.messageId;
+        if (reasoning[k]) {
+          reasoning[k].deltas.push(d.delta);
+          reasoning[k].events.push(evt);
+        }
+        break;
+      }
+      case 'REASONING_MESSAGE_END': {
+        const k = conn + '|' + d.messageId;
+        if (reasoning[k]) {
+          reasoning[k].end = d;
+          reasoning[k].events.push(evt);
+        }
+        break;
+      }
+      case 'STATE_SNAPSHOT':
+        stateSnapshot = d.snapshot;
+        break;
+      case 'STATE_DELTA':
+        stateDeltas.push(d.delta);
+        break;
+      case 'ACTIVITY_SNAPSHOT':
+        activitySnapshots[d.messageId] = { ...d };
+        activityDeltas[d.messageId] = activityDeltas[d.messageId] || [];
+        break;
+      case 'ACTIVITY_DELTA':
+        activityDeltas[d.messageId] = activityDeltas[d.messageId] || [];
+        activityDeltas[d.messageId].push(d.patch);
+        break;
+    }
+  }
+
+  // Build aggregated results
+  // Extract original id from connection-scoped key "conn|id"
+  const originalId = (key) => key.includes('|') ? key.split('|').slice(1).join('|') : key;
+
+  // Text messages
+  for (const [id, msg] of Object.entries(textMessages)) {
+    const fullText = msg.deltas.join('');
+    const completed = !!msg.end;
+    groups.push({
+      type: 'text',
+      title: `Text Message`,
+      id: originalId(id),
+      role: msg.start.role || 'assistant',
+      result: fullText,
+      resultType: 'text',
+      deltaCount: msg.deltas.length,
+      completed,
+      events: msg.events,
+    });
+  }
+
+  // Tool calls
+  for (const [id, tc] of Object.entries(toolCalls)) {
+    let argsParsed = null;
+    if (tc.deltas.length === 0) {
+      argsParsed = '';
+    } else {
+      const strDeltas = tc.deltas.filter(d => typeof d === 'string');
+      const objDeltas = tc.deltas.filter(d => typeof d === 'object' && d !== null);
+
+      // Strategy 1: if any delta is already an object, use the last one
+      if (objDeltas.length > 0) {
+        argsParsed = objDeltas[objDeltas.length - 1];
+      }
+
+      // Strategy 2: standard incremental join
+      if (argsParsed === null && strDeltas.length > 0) {
+        const joined = strDeltas.join('');
+        try { argsParsed = JSON.parse(joined); } catch {}
+      }
+
+      // Strategy 3: detect accumulated pattern
+      // If multiple string deltas share the same opening prefix,
+      // they are accumulated (each is the full text so far), not incremental.
+      // Use only the longest one (the most complete state).
+      if (argsParsed === null && strDeltas.length > 1) {
+        const prefix = strDeltas[0].substring(0, Math.min(8, strDeltas[0].length));
+        const isAccumulated = strDeltas.length > 2 &&
+          strDeltas.filter(d => d.startsWith(prefix)).length > strDeltas.length * 0.3;
+        if (isAccumulated) {
+          // Use the longest delta (most complete accumulated value)
+          let longest = strDeltas[0];
+          for (const d of strDeltas) {
+            if (d.length > longest.length) longest = d;
+          }
+          try { argsParsed = JSON.parse(longest.trim()); } catch {}
+        }
+      }
+
+      // Strategy 4: try each individual delta for valid JSON
+      if (argsParsed === null) {
+        for (let i = tc.deltas.length - 1; i >= 0; i--) {
+          const d = tc.deltas[i];
+          if (typeof d === 'string' && d.length > 2) {
+            try { argsParsed = JSON.parse(d); break; } catch {}
+          }
+        }
+      }
+
+      // Strategy 5: raw fallback
+      if (argsParsed === null) {
+        argsParsed = strDeltas.join('');
+      }
+    }
+    const completed = !!tc.end;
+    groups.push({
+      type: 'tool',
+      title: `Tool Call: ${tc.start.toolCallName || '?'}`,
+      id: originalId(id),
+      result: argsParsed,
+      resultType: typeof argsParsed === 'object' ? 'json' : 'text',
+      toolResult: tc.result ? tc.result.content : null,
+      deltaCount: tc.deltas.length,
+      completed,
+      events: tc.events,
+    });
+  }
+
+  // Reasoning
+  for (const [id, r] of Object.entries(reasoning)) {
+    const fullText = r.deltas.join('');
+    const completed = !!r.end;
+    groups.push({
+      type: 'reasoning',
+      title: `Reasoning`,
+      id: originalId(id),
+      result: fullText,
+      resultType: 'text',
+      deltaCount: r.deltas.length,
+      completed,
+      events: r.events,
+    });
+  }
+
+  // State
+  if (stateSnapshot !== null || stateDeltas.length > 0) {
+    let currentState = stateSnapshot ? JSON.parse(JSON.stringify(stateSnapshot)) : {};
+    for (const ops of stateDeltas) {
+      currentState = applyJsonPatch(currentState, ops);
+    }
+    groups.push({
+      type: 'state',
+      title: 'Aggregated State',
+      id: 'state',
+      result: currentState,
+      resultType: 'json',
+      deltaCount: stateDeltas.length,
+      completed: true,
+      events: [],
+    });
+  }
+
+  // Activity
+  for (const [id, snap] of Object.entries(activitySnapshots)) {
+    let content = snap.content ? JSON.parse(JSON.stringify(snap.content)) : {};
+    const deltas = activityDeltas[id] || [];
+    for (const ops of deltas) {
+      content = applyJsonPatch(content, ops);
+    }
+    groups.push({
+      type: 'other',
+      title: `Activity: ${snap.activityType || '?'}`,
+      id: id,
+      result: content,
+      resultType: 'json',
+      deltaCount: deltas.length,
+      completed: true,
+      events: [],
+    });
+  }
+
+  return groups;
+}
+
+// --- JSON Patch (RFC 6902) minimal implementation ---
+function applyJsonPatch(doc, ops) {
+  if (!Array.isArray(ops)) return doc;
+  let result = JSON.parse(JSON.stringify(doc));
+  for (const op of ops) {
+    const path = op.path.split('/').filter(Boolean).map(s => s.replace(/~1/g, '/').replace(/~0/g, '~'));
+    switch (op.op) {
+      case 'add':
+      case 'replace':
+        setPath(result, path, op.value);
+        break;
+      case 'remove':
+        removePath(result, path);
+        break;
+    }
+  }
+  return result;
+}
+
+function setPath(obj, path, value) {
+  if (path.length === 0) return;
+  let current = obj;
+  for (let i = 0; i < path.length - 1; i++) {
+    const key = Array.isArray(current) ? parseInt(path[i]) : path[i];
+    if (current[key] === undefined) current[key] = {};
+    current = current[key];
+  }
+  const lastKey = Array.isArray(current) ? parseInt(path[path.length - 1]) : path[path.length - 1];
+  if (Array.isArray(current) && lastKey === '-') {
+    current.push(value);
+  } else {
+    current[lastKey] = value;
+  }
+}
+
+function removePath(obj, path) {
+  if (path.length === 0) return;
+  let current = obj;
+  for (let i = 0; i < path.length - 1; i++) {
+    const key = Array.isArray(current) ? parseInt(path[i]) : path[i];
+    current = current[key];
+    if (current === undefined) return;
+  }
+  const lastKey = path[path.length - 1];
+  if (Array.isArray(current)) {
+    current.splice(parseInt(lastKey), 1);
+  } else {
+    delete current[lastKey];
+  }
+}
+
+// --- Lightweight Markdown Rendering ---
+function renderMarkdown(text) {
+  if (!text) return '';
+  // Escape HTML first
+  let html = escapeHTML(text);
+
+  // Code blocks: ```lang\n...\n```
+  html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    const langLabel = lang ? `<span class="md-code-lang">${lang}</span>` : '';
+    return `<div class="md-code-block">${langLabel}<pre><code>${code}</code></pre></div>`;
+  });
+
+  // Inline code: `...`
+  html = html.replace(/`([^`\n]+)`/g, '<code class="md-inline-code">$1</code>');
+
+  // Bold: **...**
+  html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+
+  // Italic: *...*
+  html = html.replace(/(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)/g, '<em>$1</em>');
+
+  // Headings: # ... (at start of line)
+  html = html.replace(/^(#{1,3}) (.+)$/gm, (_, hashes, content) => {
+    const level = hashes.length;
+    return `<div class="md-h${level}">${content}</div>`;
+  });
+
+  // Unordered list items: - ... or * ...
+  html = html.replace(/^[\-\*] (.+)$/gm, '<div class="md-li">$1</div>');
+
+  // Ordered list items: 1. ...
+  html = html.replace(/^\d+\. (.+)$/gm, '<div class="md-li md-oli">$1</div>');
+
+  // Line breaks
+  html = html.replace(/\n/g, '<br>');
+
+  return html;
+}
+
+// --- Aggregated Rendering ---
+function renderAggregated() {
+  const container = document.getElementById('aggregatedList');
+  const groups = computeAggregated();
+
+  if (groups.length === 0) {
+    container.innerHTML = '<div class="detail-placeholder">No aggregated data yet</div>';
+    return;
+  }
+
+  container.innerHTML = groups.map((g, i) => {
+    const cat = getTypeCategory(
+      g.type === 'text' ? 'TEXT_MESSAGE_START' :
+      g.type === 'tool' ? 'TOOL_CALL_START' :
+      g.type === 'reasoning' ? 'REASONING_MESSAGE_START' :
+      g.type === 'state' ? 'STATE_SNAPSHOT' : 'RAW'
+    );
+    const statusIcon = g.completed ? '&#10003;' : '&#8987;';
+    const roleLabel = g.role ? ` (${g.role})` : '';
+
+    // Render result based on type
+    let resultHTML;
+    if (g.type === 'text' || g.type === 'reasoning') {
+      // Text/reasoning: use markdown renderer
+      resultHTML = `<div class="agg-result-text md-content">${renderMarkdown(g.result || '')}</div>`;
+    } else {
+      // Tool/state/other: always use JSON tree
+      // renderJSON auto-detects JSON strings and expands them
+      resultHTML = `<div class="json-tree">${renderJSON(g.result)}</div>`;
+    }
+
+    let toolResultHTML = '';
+    if (g.toolResult !== null && g.toolResult !== undefined) {
+      const parsed = typeof g.toolResult === 'string' ? (() => { try { return JSON.parse(g.toolResult); } catch { return g.toolResult; } })() : g.toolResult;
+      toolResultHTML = `
+        <div class="agg-section">
+          <div class="agg-section-title">Tool Result:</div>
+          ${typeof parsed === 'object' ? `<div class="json-tree">${renderJSON(parsed)}</div>` : `<div class="agg-result-text md-content">${renderMarkdown(String(parsed))}</div>`}
+        </div>`;
+    }
+
+    // View Raw: full data structure
+    const rawData = { type: g.type, title: g.title, id: g.id };
+    if (g.role) rawData.role = g.role;
+    rawData.completed = g.completed;
+    rawData.deltaCount = g.deltaCount;
+    rawData.result = g.result;
+    if (g.toolResult !== null && g.toolResult !== undefined) rawData.toolResult = g.toolResult;
+    const rawId = 'raw' + Math.random().toString(36).slice(2, 8);
+    const rawHTML = `
+      <div class="agg-section">
+        <div class="agg-raw-toggle" data-raw-target="${rawId}">&#123;&#125; View Raw</div>
+        <div class="agg-raw-json hidden" id="${rawId}"><div class="json-tree">${renderJSON(rawData)}</div></div>
+      </div>`;
+
+    const deltaListHTML = g.events.length > 0 ? `
+      <div class="agg-section">
+        <div class="agg-section-title">Raw Events (${g.events.length}):</div>
+        <div class="agg-delta-list">
+          ${g.events.map(e => `<div class="agg-delta-item">#${e.index + 1} ${e.data.type}${e.data.delta ? ': ' + escapeHTML(truncate(typeof e.data.delta === 'string' ? e.data.delta : JSON.stringify(e.data.delta), 60)) : ''}</div>`).join('')}
+        </div>
+      </div>` : '';
+
+    return `<div class="agg-card" data-idx="${i}">
+      <div class="agg-card-header">
+        <div class="agg-card-title">
+          <span class="agg-card-toggle"></span>
+          <span class="event-type-badge type-${cat}">${g.type.toUpperCase()}</span>
+          <span>${escapeHTML(g.title)}${roleLabel}</span>
+          <span style="color:#666">id:${shorten(g.id)}</span>
+        </div>
+        <div class="agg-card-meta">
+          ${statusIcon} ${g.deltaCount} deltas
+        </div>
+      </div>
+      <div class="agg-card-body">
+        <div class="agg-section">
+          <div class="agg-section-title">Aggregated Result:</div>
+          ${resultHTML}
+        </div>
+        ${toolResultHTML}
+        ${rawHTML}
+        ${deltaListHTML}
+      </div>
+    </div>`;
+  }).join('');
+
+  // Toggle handlers
+  container.querySelectorAll('.agg-card-header').forEach(el => {
+    el.addEventListener('click', () => {
+      el.parentElement.classList.toggle('expanded');
+    });
+  });
+
+  // View Raw toggle handlers
+  container.querySelectorAll('.agg-raw-toggle').forEach(el => {
+    el.addEventListener('click', () => {
+      const target = document.getElementById(el.getAttribute('data-raw-target'));
+      if (target) target.classList.toggle('hidden');
+    });
+  });
+}
+
+// --- Connection Filter ---
+function updateConnectionFilter() {
+  const select = document.getElementById('connectionFilter');
+  const current = select.value;
+  select.innerHTML = '<option value="">All Connections</option>' +
+    state.connections.map(c => `<option value="${escapeHTML(c)}">${escapeHTML(c)}</option>`).join('');
+  select.value = current;
+  document.getElementById('connectionCount').textContent = `${state.connections.length} connections`;
+}
+
+function updateStatusbar() {
+  document.getElementById('eventCount').textContent = `${state.events.length} events`;
+  document.getElementById('connectionCount').textContent = `${state.connections.length} connections`;
+}
+
+// --- Resizer ---
+function setupResizer() {
+  const resizer = document.getElementById('resizer');
+  const leftPane = document.querySelector('.event-list-pane');
+  let startX, startWidth;
+
+  resizer.addEventListener('mousedown', (e) => {
+    startX = e.clientX;
+    startWidth = leftPane.offsetWidth;
+    resizer.classList.add('active');
+    document.addEventListener('mousemove', onMouseMove);
+    document.addEventListener('mouseup', onMouseUp);
+    e.preventDefault();
+  });
+
+  function onMouseMove(e) {
+    const newWidth = startWidth + (e.clientX - startX);
+    if (newWidth >= 200 && newWidth <= 600) {
+      leftPane.style.width = newWidth + 'px';
+    }
+  }
+
+  function onMouseUp() {
+    resizer.classList.remove('active');
+    document.removeEventListener('mousemove', onMouseMove);
+    document.removeEventListener('mouseup', onMouseUp);
+  }
+}
+
+// --- Tab Switching ---
+function setupTabs() {
+  document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.tab;
+      state.activeTab = tab;
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+      document.querySelectorAll('.tab-content').forEach(c => c.classList.toggle('active', c.dataset.tab === tab));
+    });
+  });
+}
+
+// --- Event Handlers ---
+function setupEventHandlers() {
+  document.getElementById('clearBtn').addEventListener('click', () => {
+    state.events = [];
+    state.connections = [];
+    state.selectedEvent = null;
+    document.getElementById('eventList').innerHTML = '';
+    document.getElementById('detailPlaceholder').style.display = '';
+    document.getElementById('detailContent').style.display = 'none';
+    document.getElementById('detailContent').innerHTML = '';
+    updateConnectionFilter();
+    updateStatusbar();
+    renderAggregated();
+    // Drain the page-side queue and reset overflow counter
+    chrome.devtools.inspectedWindow.eval(
+      'if (window.__AGUI_SSE_QUEUE__) { window.__AGUI_SSE_QUEUE__.length = 0; window.__AGUI_SSE_QUEUE__.__overflow = 0; } void 0;'
+    );
+  });
+
+  document.getElementById('typeFilter').addEventListener('change', (e) => {
+    state.filterType = e.target.value;
+    renderEventList();
+  });
+
+  document.getElementById('connectionFilter').addEventListener('change', (e) => {
+    state.filterConnection = e.target.value;
+    renderEventList();
+  });
+
+  let searchTimeout;
+  document.getElementById('searchInput').addEventListener('input', (e) => {
+    clearTimeout(searchTimeout);
+    searchTimeout = setTimeout(() => {
+      state.searchQuery = e.target.value;
+      renderEventList();
+    }, 200);
+  });
+}
+
+// --- Init ---
+function init() {
+  setupTabs();
+  setupResizer();
+  setupEventHandlers();
+  setupNetworkListener();
+  updateStatusbar();
+}
+
+init();

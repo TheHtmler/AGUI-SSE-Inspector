@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>AG-UI SSE Inspector</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <div class="toolbar">
+    <div class="toolbar-left">
+      <button class="tab-btn active" data-tab="events">Events</button>
+      <button class="tab-btn" data-tab="aggregated">Aggregated</button>
+      <button class="btn" id="clearBtn">Clear</button>
+    </div>
+    <div class="toolbar-right">
+      <select id="typeFilter">
+        <option value="">All Types</option>
+        <optgroup label="Lifecycle">
+          <option value="RUN_STARTED">RUN_STARTED</option>
+          <option value="RUN_FINISHED">RUN_FINISHED</option>
+          <option value="RUN_ERROR">RUN_ERROR</option>
+          <option value="STEP_STARTED">STEP_STARTED</option>
+          <option value="STEP_FINISHED">STEP_FINISHED</option>
+        </optgroup>
+        <optgroup label="Text Message">
+          <option value="TEXT_MESSAGE_START">TEXT_MESSAGE_START</option>
+          <option value="TEXT_MESSAGE_CONTENT">TEXT_MESSAGE_CONTENT</option>
+          <option value="TEXT_MESSAGE_END">TEXT_MESSAGE_END</option>
+        </optgroup>
+        <optgroup label="Tool Call">
+          <option value="TOOL_CALL_START">TOOL_CALL_START</option>
+          <option value="TOOL_CALL_ARGS">TOOL_CALL_ARGS</option>
+          <option value="TOOL_CALL_END">TOOL_CALL_END</option>
+          <option value="TOOL_CALL_RESULT">TOOL_CALL_RESULT</option>
+        </optgroup>
+        <optgroup label="State">
+          <option value="STATE_SNAPSHOT">STATE_SNAPSHOT</option>
+          <option value="STATE_DELTA">STATE_DELTA</option>
+          <option value="MESSAGES_SNAPSHOT">MESSAGES_SNAPSHOT</option>
+        </optgroup>
+        <optgroup label="Reasoning">
+          <option value="REASONING_START">REASONING_START</option>
+          <option value="REASONING_MESSAGE_START">REASONING_MESSAGE_START</option>
+          <option value="REASONING_MESSAGE_CONTENT">REASONING_MESSAGE_CONTENT</option>
+          <option value="REASONING_MESSAGE_END">REASONING_MESSAGE_END</option>
+          <option value="REASONING_END">REASONING_END</option>
+        </optgroup>
+        <optgroup label="Other">
+          <option value="ACTIVITY_SNAPSHOT">ACTIVITY_SNAPSHOT</option>
+          <option value="ACTIVITY_DELTA">ACTIVITY_DELTA</option>
+          <option value="RAW">RAW</option>
+          <option value="CUSTOM">CUSTOM</option>
+        </optgroup>
+      </select>
+      <input type="text" id="searchInput" placeholder="Search events...">
+    </div>
+  </div>
+
+  <div class="main-content">
+    <!-- Events Tab -->
+    <div class="tab-content active" data-tab="events">
+      <div class="split-pane">
+        <div class="event-list-pane">
+          <div class="event-list" id="eventList"></div>
+        </div>
+        <div class="resizer" id="resizer"></div>
+        <div class="detail-pane">
+          <div class="detail-placeholder" id="detailPlaceholder">Select an event to view details</div>
+          <div class="detail-content" id="detailContent"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Aggregated Tab -->
+    <div class="tab-content" data-tab="aggregated">
+      <div class="aggregated-list" id="aggregatedList">
+        <div class="detail-placeholder">No aggregated data yet</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="statusbar">
+    <div class="statusbar-left">
+      <span id="hookStatus" class="hook-status hook-ok" title="Hook active"></span>
+      <span id="eventCount">0 events</span>
+      <span class="separator">|</span>
+      <span id="connectionCount">0 connections</span>
+    </div>
+    <div class="statusbar-right">
+      <select id="connectionFilter">
+        <option value="">All Connections</option>
+      </select>
+    </div>
+  </div>
+
+  <script src="panel.js"></script>
+</body>
+</html>
