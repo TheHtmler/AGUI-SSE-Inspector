@@ -9,7 +9,7 @@
 
 AG-UI 后端以 SSE 或 NDJSON 事件的形式流式输出智能体活动——文本消息、工具调用、状态补丁、推理过程等。这类流在 Network 面板里很难跟踪：事件以原始数据块的形式到达，而你真正关心的内容其实是数百个增量（delta）*聚合之后*的结果。AG-UI SSE Inspector 在源头捕获事件流，列出每个事件，并为你还原出最终的消息、工具调用和状态。
 
-<!-- TODO: 在此处添加面板截图，例如 docs/screenshot.png -->
+![事件视图——带分类徽章的实时 AG-UI 事件流与 JSON 负载详情](docs/screenshots/events-view.png)
 
 ## 功能特性
 
@@ -69,6 +69,14 @@ AG-UI 后端以 SSE 或 NDJSON 事件的形式流式输出智能体活动——�
 5. 使用类型过滤、连接过滤和搜索框缩小范围。**Clear** 按钮可清空捕获内容。
 
 > 提示：hook 会注入到所有框架（`all_frames`），因此运行在 iframe 中的智能体同样可以被捕获。
+
+**查看任意事件的完整 JSON 负载：**
+
+![事件详情——选中事件的完整 JSON 负载](docs/screenshots/event-detail.png)
+
+**流式增量，聚合成最终结果：**
+
+![聚合视图——从增量重建的消息、工具调用、推理和状态](docs/screenshots/aggregated-view.png)
 
 ## 工作原理
 

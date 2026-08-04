@@ -9,7 +9,7 @@ A Chrome DevTools extension (Manifest V3) for inspecting, debugging, and aggrega
 
 AG-UI backends stream agent activity — text messages, tool calls, state patches, reasoning — as SSE or NDJSON events. These streams are painful to follow in the Network tab: events arrive as raw chunks, and the payload you actually care about is the *aggregation* of hundreds of deltas. AG-UI SSE Inspector captures the stream at the source, lists every event, and reassembles the final messages, tool calls, and state for you.
 
-<!-- TODO: add a panel screenshot here, e.g. docs/screenshot.png -->
+![Events view — the live AG-UI event stream with categorized type badges and JSON payload detail](docs/screenshots/events-view.png)
 
 ## Features
 
@@ -69,6 +69,14 @@ Works in Chrome, Edge, and other Chromium browsers that support Manifest V3 DevT
 5. Use the type filter, connection filter, and search box to narrow things down. **Clear** resets the capture.
 
 > Tip: the hook is installed in every frame (`all_frames`), so agents running inside iframes are captured too.
+
+**Inspect the full JSON payload of any event:**
+
+![Event detail — full JSON payload of a selected event](docs/screenshots/event-detail.png)
+
+**Streaming deltas, reassembled into final results:**
+
+![Aggregated view — messages, tool calls, reasoning, and state reconstructed from deltas](docs/screenshots/aggregated-view.png)
 
 ## How It Works
 

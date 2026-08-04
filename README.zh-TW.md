@@ -9,7 +9,7 @@
 
 AG-UI 後端以 SSE 或 NDJSON 事件的形式串流輸出代理活動——文字訊息、工具呼叫、狀態修補、推理過程等。這類串流在 Network 面板裡很難追蹤：事件以原始資料區塊的形式抵達，而你真正關心的內容其實是數百個增量（delta）*彙總之後*的結果。AG-UI SSE Inspector 在源頭擷取事件串流，列出每個事件，並為你還原出最終的訊息、工具呼叫與狀態。
 
-<!-- TODO: 在此處加入面板螢幕截圖，例如 docs/screenshot.png -->
+![事件檢視——依類別著色的即時 AG-UI 事件串流與 JSON 負載詳情](docs/screenshots/events-view.png)
 
 ## 功能特色
 
@@ -69,6 +69,14 @@ AG-UI 後端以 SSE 或 NDJSON 事件的形式串流輸出代理活動——文�
 5. 使用類型篩選、連線篩選與搜尋框縮小範圍。**Clear** 按鈕可清空擷取內容。
 
 > 提示：hook 會注入到所有框架（`all_frames`），因此執行於 iframe 中的代理同樣可以被擷取。
+
+**檢視任一事件的完整 JSON 負載：**
+
+![事件詳情——所選事件的完整 JSON 負載](docs/screenshots/event-detail.png)
+
+**串流增量，彙總為最終結果：**
+
+![彙總檢視——從增量重建的訊息、工具呼叫、推理與狀態](docs/screenshots/aggregated-view.png)
 
 ## 運作原理
 
