@@ -1,0 +1,115 @@
+[English](README.md) · **简体中文** · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md)
+
+# AG-UI SSE Inspector
+
+![Chrome Manifest V3](https://img.shields.io/badge/manifest-v3-blue)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+
+一个用于实时检查、调试和聚合 [AG-UI 协议](https://github.com/ag-ui-protocol/ag-ui)事件流的 Chrome DevTools 扩展（Manifest V3）。
+
+AG-UI 后端以 SSE 或 NDJSON 事件的形式流式输出智能体活动——文本消息、工具调用、状态补丁、推理过程等。这类流在 Network 面板里很难跟踪：事件以原始数据块的形式到达，而你真正关心的内容其实是数百个增量（delta）*聚合之后*的结果。AG-UI SSE Inspector 在源头捕获事件流，列出每个事件，并为你还原出最终的消息、工具调用和状态。
+
+<!-- TODO: 在此处添加面板截图，例如 docs/screenshot.png -->
+
+## 功能特性
+
+**实时事件捕获**
+- 在 `document_start` 阶段于页面主世界（MAIN world）中 hook `fetch()` 和 `EventSource`，即使流在 DevTools 打开之前就已开始，也能完整捕获。
+- 可识别 `text/event-stream`、`application/x-ndjson`、`text/x-ndjson`、`application/stream+json` 和 `application/jsonl`——同时检查响应的 `Content-Type` 和请求的 `Accept` 头（对返回 `*/*` 的代理很有用）。
+- 通过嗅探流的前几个字节，自动区分 SSE 与 NDJSON 两种帧格式。
+
+**事件视图（Events）**
+- 每个事件都带有按类别着色的事件类型徽章（lifecycle / text / tool / state / reasoning）。
+- 支持按事件类型、按连接过滤，以及跨事件负载的全文搜索。
+- 详情面板提供语法高亮、可折叠的 JSON 树；自动展开 JSON 编码的字符串，对格式损坏的 JSON 做尽力而为的美化输出。
+
+**聚合视图（Aggregated）**
+
+将流式增量还原为最终结果：
+- 文本与推理消息 → 拼接所有增量并以 Markdown 渲染。
+- 工具调用 → 从增量中重建参数（同时兼容增量式和累积式两种 delta 模式），并与工具结果一起展示。
+- `STATE_SNAPSHOT` + `STATE_DELTA` → 通过 JSON Patch（RFC 6902）合并。
+- Activity 快照 + 增量 → 以同样方式合并。
+- 按连接隔离并去重，并行或重试的连接不会污染聚合结果。
+
+**稳定可靠的 hook**
+- hook 通过属性 getter 固定自身，页面脚本和其他扩展无法在事后覆盖它。
+- 状态栏指示器实时显示 hook 健康状态；看门狗会在 hook 丢失时自动重新注入。
+- 有界事件队列（5,000 条）并带溢出计数——失控的流不会耗尽内存。
+
+**极简占用**
+- `permissions` 为空数组；`<all_urls>` 主机权限仅用于向你检查的页面注入捕获 hook。
+- 纯 JavaScript 实现，无依赖，无构建步骤。
+
+## 安装
+
+### 从 Chrome 应用商店安装
+
+即将上线。
+
+### 从源码安装（开发者模式）
+
+1. 克隆本仓库：
+   ```bash
+   git clone https://github.com/TheHtmler/AGUI-SSE-Inspector.git
+   ```
+2. 在 Chrome 中打开 `chrome://extensions`（Edge 为 `edge://extensions`）。
+3. 开启**开发者模式**（右上角开关）。
+4. 点击**加载已解压的扩展程序**，选择克隆下来的文件夹。
+5. 打开 DevTools，即可看到 **AG-UI SSE** 面板。
+
+支持 Chrome、Edge 及其他兼容 Manifest V3 DevTools 扩展的 Chromium 浏览器。
+
+## 使用方法
+
+1. 打开一个与 AG-UI 智能体通信的页面（例如使用 CopilotKit 或 AG-UI `HttpAgent` 构建的应用）。
+2. 打开 DevTools → 切换到 **AG-UI SSE** 标签页。
+3. 触发一次智能体运行。事件会实时出现在 **Events** 标签页中；点击任意一行可查看完整负载。
+4. 切换到 **Aggregated** 标签页，查看还原后的消息、工具调用、状态和 Activity。
+5. 使用类型过滤、连接过滤和搜索框缩小范围。**Clear** 按钮可清空捕获内容。
+
+> 提示：hook 会注入到所有框架（`all_frames`），因此运行在 iframe 中的智能体同样可以被捕获。
+
+## 工作原理
+
+```
+┌─ 被检查页面（MAIN world）──────────────────┐
+│ injected.js hook fetch / EventSource       │
+│   → 解析 SSE 与 NDJSON 数据块               │
+│   → 将事件推入 __AGUI_SSE_QUEUE__          │
+└──────────────────┬─────────────────────────┘
+                   │ 通过 chrome.devtools.inspectedWindow.eval 轮询
+┌──────────────────▼─────────────────────────┐
+│ devtools.js  — 注册面板、hook 看门狗与重新注入 │
+│ panel.js     — 事件列表、JSON 树、聚合引擎     │
+└────────────────────────────────────────────┘
+```
+
+- **`injected.js`**——内容脚本，先于任何页面脚本在页面主世界中运行。它包装 `window.fetch` 和 `window.EventSource`，将流式响应旁路给解析器，并把解析出的事件推入 `window.__AGUI_SSE_QUEUE__`。
+- **`devtools/devtools.js`**——创建 DevTools 面板并对 hook 做健康检查；当内容脚本未能运行时（例如在扩展加载之前就已打开的页面），回退到 `eval` 方式注入。
+- **`devtools/panel.js`**——以自适应间隔轮询队列（事件流动时自动加速），渲染事件列表与 JSON 树，并运行聚合引擎（消息拼接、工具参数重建、RFC 6902 JSON Patch）。
+
+## 开发
+
+没有构建步骤——直接编辑文件，然后在 `chrome://extensions` 点击重新加载按钮，再重新打开 DevTools 即可。
+
+```
+├── manifest.json          # MV3 清单
+├── injected.js            # 页面上下文 hook：拦截 fetch / EventSource
+├── devtools/
+│   ├── devtools.js        # 面板注册 + hook 看门狗
+│   ├── panel.html/.css/.js
+└── icons/
+```
+
+## 隐私
+
+所有处理都在你的浏览器本地完成。本扩展不收集任何数据，自身也不发起任何网络请求——它只观察被检查页面本就在产生的事件流。
+
+## 参与贡献
+
+欢迎提交 Issue 和 Pull Request——无论是 bug 报告、功能建议还是翻译。对于较大的改动，请先开 Issue 讨论你的想法。
+
+## 许可证
+
+[MIT](LICENSE) © 2026 TheHtmler
