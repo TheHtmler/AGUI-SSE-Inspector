@@ -57,6 +57,77 @@
     return false;
   }
 
+  // Keep in sync with the panel-side copy in devtools/history.js.
+  var KNOWN_EVENT_TYPES = [
+    'RUN_STARTED', 'RUN_FINISHED', 'RUN_ERROR', 'STEP_STARTED', 'STEP_FINISHED',
+    'TEXT_MESSAGE_START', 'TEXT_MESSAGE_CONTENT', 'TEXT_MESSAGE_END', 'TEXT_MESSAGE_CHUNK',
+    'TOOL_CALL_START', 'TOOL_CALL_ARGS', 'TOOL_CALL_END', 'TOOL_CALL_RESULT', 'TOOL_CALL_CHUNK',
+    'STATE_SNAPSHOT', 'STATE_DELTA', 'MESSAGES_SNAPSHOT',
+    'REASONING_START', 'REASONING_MESSAGE_START', 'REASONING_MESSAGE_CONTENT',
+    'REASONING_MESSAGE_END', 'REASONING_MESSAGE_CHUNK', 'REASONING_END',
+    'REASONING_ENCRYPTED_VALUE',
+    'ACTIVITY_SNAPSHOT', 'ACTIVITY_DELTA', 'RAW', 'CUSTOM',
+  ];
+
+  function isKnownEventType(t) {
+    return KNOWN_EVENT_TYPES.indexOf(t) !== -1;
+  }
+
+  // Returns 'message-history' | 'event-list' | null.
+  // Keep in sync with the panel-side copy in devtools/history.js.
+  function detectHistoryPayload(json) {
+    if (!json || typeof json !== 'object') return null;
+
+    if (Array.isArray(json)) {
+      if (json.length === 0) return null;
+      var evSample = json.slice(0, 5);
+      var allEvents = evSample.every(function (e) {
+        return e && typeof e === 'object' && typeof e.type === 'string' && isKnownEventType(e.type);
+      });
+      return allEvents ? 'event-list' : null;
+    }
+
+    if (Array.isArray(json.message_history) && json.message_history.length > 0) {
+      var msgSample = json.message_history.slice(0, 5);
+      var allMessages = msgSample.every(function (m) {
+        return m && typeof m === 'object' &&
+          (m.kind === 'request' || m.kind === 'response') &&
+          Array.isArray(m.parts);
+      });
+      return allMessages ? 'message-history' : null;
+    }
+
+    return null;
+  }
+
+  var MAX_HISTORY_BYTES = 5 * 1024 * 1024;
+
+  // Reads a plain-JSON response body and enqueues it when it looks like
+  // conversation history. Runs off the page's code path via response.clone().
+  function captureHistoryCandidate(clonedResponse, method, url) {
+    var len = parseInt(clonedResponse.headers.get('content-length') || '0', 10);
+    if (len > MAX_HISTORY_BYTES) return;
+    clonedResponse.text().then(function (text) {
+      try {
+        if (text.length > MAX_HISTORY_BYTES) return;
+        var json = JSON.parse(text);
+        var format = detectHistoryPayload(json);
+        if (!format) return;
+        pushToQueue({
+          msgType: 'history',
+          connId: method + ' ' + url,
+          url: url,
+          method: method,
+          format: format,
+          payload: json,
+          timestamp: Date.now(),
+        });
+      } catch (e) {
+        console.debug('[AG-UI] history candidate skipped:', e);
+      }
+    }).catch(function () {});
+  }
+
   // Extract Accept header from a fetch() request. Some upstream proxies don't
   // forward / set the response Content-Type correctly (e.g. the AG-UI proxy
   // returns `*/*` when the agent server doesn't set one), so we also look at
@@ -123,6 +194,9 @@
           var isStream = isStreamContentType(ct) || (requestedStream && !!response.body);
           if (isStream) {
             captureSSEStream(response.clone(), method, url);
+          } else if (window.__AGUI_HISTORY_ENABLED__ !== false &&
+                     ct.indexOf('application/json') !== -1) {
+            captureHistoryCandidate(response.clone(), method, url);
           }
         } catch (e) {
           pushToQueue({
