@@ -18,7 +18,7 @@
 - The history detector exists in two places — page-side in `injected.js` and panel-side in `devtools/history.js` — as **verbatim copies** with a `Keep in sync` comment at both sites.
 - History body cap constant: `MAX_HISTORY_BYTES = 5 * 1024 * 1024`.
 - Commit style: conventional commits as in repo history (`feat:`, `test:`, `docs:`).
-- Run tests with `node --test tests/` from the repo root.
+- Run tests with `node --test` from the repo root.
 
 ### Shared interface contracts (referenced by later tasks)
 
@@ -248,7 +248,7 @@ test('rejects non-history payloads', () => {
 
 - [ ] **Step 4: Run tests to verify they fail**
 
-Run: `node --test tests/`
+Run: `node --test`
 Expected: FAIL — cannot find module `../devtools/history.js`.
 
 - [ ] **Step 5: Implement `devtools/history.js` (module skeleton + detector)**
@@ -315,7 +315,7 @@ Expected: FAIL — cannot find module `../devtools/history.js`.
 
 - [ ] **Step 6: Run tests to verify they pass**
 
-Run: `node --test tests/`
+Run: `node --test`
 Expected: PASS — 3 tests.
 
 - [ ] **Step 7: Commit**
@@ -416,7 +416,7 @@ test('tolerates orphan tool-returns as standalone groups', () => {
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `node --test tests/`
+Run: `node --test`
 Expected: FAIL — `AGUIHistory.convertMessageHistory is not a function`.
 
 - [ ] **Step 3: Implement `convertMessageHistory` in `devtools/history.js`**
@@ -565,7 +565,7 @@ Note: `_metaEvents` is a temporary internal field so Task 3's diff stays small; 
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `node --test tests/`
+Run: `node --test`
 Expected: PASS — 7 tests.
 
 - [ ] **Step 5: Commit**
@@ -626,7 +626,7 @@ test('extracts conversation metadata', () => {
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `node --test tests/`
+Run: `node --test`
 Expected: FAIL — `latestStateSnapshot` is null, `_metaEvents` is defined.
 
 - [ ] **Step 3: Implement in `devtools/history.js`**
@@ -659,7 +659,7 @@ Replace the return block of `convertMessageHistory` (the `// Task 3 fills these 
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `node --test tests/`
+Run: `node --test`
 Expected: PASS — 11 tests.
 
 - [ ] **Step 5: Commit**
@@ -1222,7 +1222,7 @@ In the Development file tree (lines 107–113), update to:
 
 - [ ] **Step 2: Run the full unit test suite**
 
-Run: `node --test tests/`
+Run: `node --test`
 Expected: PASS — 11 tests.
 
 - [ ] **Step 3: Full manual regression**
