@@ -553,3 +553,31 @@ select:focus, input[type="text"]:focus {
 ::-webkit-scrollbar-thumb:hover {
   background: #555;
 }
+
+/* History capture UI */
+.history-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: #969696;
+  cursor: pointer;
+  font-size: 11px;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.history-toggle:hover {
+  color: #d4d4d4;
+}
+
+.agg-history-badge {
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: bold;
+  letter-spacing: 0.5px;
+  background: #2a2a2a;
+  color: #969696;
+  border: 1px solid #3c3c3c;
+  white-space: nowrap;
+}

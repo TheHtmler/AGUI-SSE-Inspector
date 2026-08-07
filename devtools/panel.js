@@ -1020,6 +1020,45 @@ function setupEventHandlers() {
       renderEventList();
     }, 200);
   });
+
+  document.getElementById('historyToggle').addEventListener('change', (e) => {
+    chrome.devtools.inspectedWindow.eval(
+      'window.__AGUI_HISTORY_ENABLED__ = ' + (e.target.checked ? 'true' : 'false') + '; void 0;'
+    );
+  });
+
+  const importFile = document.getElementById('importFile');
+  document.getElementById('importBtn').addEventListener('click', () => importFile.click());
+  importFile.addEventListener('change', () => {
+    const file = importFile.files[0];
+    importFile.value = ''; // allow re-importing the same file
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const json = JSON.parse(String(reader.result));
+        const format = AGUIHistory.detectHistoryPayload(json);
+        if (!format) {
+          document.getElementById('eventCount').textContent = 'Import failed: unrecognized format';
+          return;
+        }
+        ingestHistory({
+          connId: 'IMPORT ' + file.name,
+          url: file.name,
+          method: 'IMPORT',
+          format,
+          payload: json,
+          timestamp: Date.now(),
+        });
+        renderEventList();
+        renderAggregated();
+        updateStatusbar();
+      } catch (err) {
+        document.getElementById('eventCount').textContent = 'Import failed: ' + err.message;
+      }
+    };
+    reader.readAsText(file);
+  });
 }
 
 // --- Init ---
