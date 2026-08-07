@@ -134,6 +134,23 @@ test('passes through a populated event_history as events', () => {
   assert.equal(events[0].type, 'RUN_STARTED');
 });
 
+test('returns empty events when event_history is not a valid event list', () => {
+  assert.deepEqual(
+    AGUIHistory.convertMessageHistory({
+      message_history: fixture.message_history,
+      event_history: [{ type: 'NOT_A_REAL_TYPE' }],
+    }).events,
+    []
+  );
+  assert.deepEqual(
+    AGUIHistory.convertMessageHistory({
+      message_history: fixture.message_history,
+      event_history: 'not-an-array',
+    }).events,
+    []
+  );
+});
+
 test('extracts conversation metadata', () => {
   const converted = AGUIHistory.convertMessageHistory(fixture);
   assert.equal(converted.conversationId, 'conv-1');

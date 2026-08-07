@@ -131,8 +131,10 @@ Pure functions, no DOM access, loaded via `<script src>` before `panel.js`:
   - `tool-call` → tool group keyed by `tool_call_id`; `args` kept as object,
     or parsed from string when possible (fallback: raw string, mirroring the
     existing tool-args strategies).
-  - `tool-return` → attach `{ content, outcome }` as `toolResult` on the group
-    with the same `tool_call_id`; if none exists, create a result-only orphan
+  - `tool-return` → attach to the group with the same `tool_call_id`:
+    `toolResult` holds the raw content — string | object | array — so the
+    existing Tool Result renderer works unchanged; the outcome is preserved as
+    `toolOutcome`. If no matching call exists, create a result-only orphan
     group (tolerate, never drop).
   - Collect AG-UI events from `part.metadata`; `latestStateSnapshot` = the
     `STATE_SNAPSHOT` with the max timestamp.
@@ -176,9 +178,8 @@ Pure functions, no DOM access, loaded via `<script src>` before `panel.js`:
     captured history, with `connId` set to `'IMPORT ' + filename` and the
     current time as timestamp. An unrecognized file shows a brief error in the
     status bar. This is the debugging path for formats the sniffer misses.
-- Aggregated cards for history groups get a `HISTORY` badge and slightly
-  dimmed styling; otherwise reuse existing rendering (Markdown for text, JSON
-  tree for tool/state).
+- Aggregated cards for history groups get a `HISTORY` badge; otherwise reuse
+  existing rendering (Markdown for text, JSON tree for tool/state).
 
 ## Error handling
 

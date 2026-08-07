@@ -235,6 +235,13 @@ function ingestHistory(msg) {
     events: converted.events,
     raw: msg.payload,
   };
+  // Replace any previous capture of the same history (page reloads and
+  // per-turn refetches re-capture it) so persisted groups don't stack.
+  state.histories = state.histories.filter(h =>
+    entry.conversationId
+      ? h.conversationId !== entry.conversationId
+      : h.connId !== entry.connId
+  );
   state.histories.push(entry);
 
   if (!state.connections.includes(msg.connId)) {
@@ -722,6 +729,7 @@ function computeAggregated() {
         events: hg.events.concat(live.events),
         result: live.result || hg.result,
         toolResult: live.toolResult !== null && live.toolResult !== undefined ? live.toolResult : hg.toolResult,
+        deltaCount: hg.deltaCount + live.deltaCount,
         mergedWithLive: true,
       });
       consumed.add(li);
