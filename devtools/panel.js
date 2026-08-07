@@ -11,6 +11,7 @@ const state = {
   filterType: '',
   filterConnection: '',
   searchQuery: '',
+  histories: [],        // Captured/ imported conversation histories (see ingestHistory)
 };
 
 // --- Event Type Classification ---
@@ -28,6 +29,7 @@ const TYPE_CATEGORIES = {
   REASONING_ENCRYPTED_VALUE: 'reasoning',
   ACTIVITY_SNAPSHOT: 'other', ACTIVITY_DELTA: 'other',
   RAW: 'other', CUSTOM: 'other',
+  HISTORY_LOADED: 'other',
   STREAM_ERROR: 'lifecycle', STREAM_DISCONNECT: 'lifecycle',
 };
 
@@ -56,6 +58,7 @@ function getEventSummary(event) {
     case 'ACTIVITY_DELTA': return `ops:${(data.patch || []).length}`;
     case 'STREAM_ERROR': return data.error || '';
     case 'STREAM_DISCONNECT': return `reason:${data.reason || '?'}`;
+    case 'HISTORY_LOADED': return `msgs:${data.messageCount} conv:${shorten(data.conversationId)}`;
     default: return '';
   }
 }
@@ -176,6 +179,13 @@ function setupNetworkListener() {
                   timestamp: msg.timestamp || Date.now(),
                 });
                 changed = true;
+              } else if (msg.msgType === 'history') {
+                try {
+                  ingestHistory(msg);
+                  changed = true;
+                } catch (e) {
+                  console.warn('[AG-UI] History ingest error:', e);
+                }
               }
             }
 
@@ -198,6 +208,64 @@ function setupNetworkListener() {
   }
 
   poll();
+}
+
+// --- History ingestion ---
+// msg: { connId, url, method, format, payload, timestamp } — from the page
+// hook (Task 4) or the Import button (Task 7).
+function ingestHistory(msg) {
+  const converted = msg.format === 'message-history'
+    ? AGUIHistory.convertMessageHistory(msg.payload)
+    : {
+        conversationId: null,
+        sessionName: null,
+        agentName: null,
+        groups: [],
+        latestStateSnapshot: null,
+        events: Array.isArray(msg.payload) ? msg.payload : [],
+      };
+
+  const entry = {
+    connId: msg.connId,
+    url: msg.url,
+    timestamp: msg.timestamp || Date.now(),
+    conversationId: converted.conversationId,
+    groups: converted.groups,
+    latestStateSnapshot: converted.latestStateSnapshot,
+    events: converted.events,
+    raw: msg.payload,
+  };
+  state.histories.push(entry);
+
+  if (!state.connections.includes(msg.connId)) {
+    state.connections.push(msg.connId);
+    updateConnectionFilter();
+  }
+
+  // Real events carried by a populated event_history join the Events view.
+  for (const ev of entry.events) {
+    state.events.push({
+      index: state.events.length,
+      data: ev,
+      connection: msg.connId,
+      timestamp: ev.timestamp || entry.timestamp,
+    });
+  }
+
+  // Exactly one marker event per history — history never fabricates
+  // per-message events.
+  state.events.push({
+    index: state.events.length,
+    data: {
+      type: 'HISTORY_LOADED',
+      url: msg.url,
+      messageCount: converted.groups.length,
+      conversationId: converted.conversationId,
+      payload: msg.payload,
+    },
+    connection: msg.connId,
+    timestamp: entry.timestamp,
+  });
 }
 
 // Best-effort pretty-format for malformed/incomplete JSON strings
@@ -864,6 +932,7 @@ function setupEventHandlers() {
   document.getElementById('clearBtn').addEventListener('click', () => {
     state.events = [];
     state.connections = [];
+    state.histories = [];
     state.selectedEvent = null;
     document.getElementById('eventList').innerHTML = '';
     document.getElementById('detailPlaceholder').style.display = '';
