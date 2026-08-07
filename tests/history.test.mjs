@@ -108,3 +108,36 @@ test('tolerates orphan tool-returns as standalone groups', () => {
   assert.equal(groups[0].toolResult, 'orphan result');
   assert.equal(groups[0].result, null);
 });
+
+test('extracts the latest STATE_SNAPSHOT from part metadata', () => {
+  const { latestStateSnapshot } = AGUIHistory.convertMessageHistory(fixture);
+  assert.equal(latestStateSnapshot.type, 'STATE_SNAPSHOT');
+  assert.equal(latestStateSnapshot.timestamp, 1786091159174); // later of the two
+  assert.equal(latestStateSnapshot.snapshot.artifact_seq, 3);
+});
+
+test('returns empty events when event_history is null', () => {
+  const { events } = AGUIHistory.convertMessageHistory(fixture);
+  assert.deepEqual(events, []);
+});
+
+test('passes through a populated event_history as events', () => {
+  const payload = {
+    message_history: fixture.message_history,
+    event_history: [
+      { type: 'RUN_STARTED', threadId: 'conv-1', runId: 'run-1', timestamp: 1786090441000 },
+      { type: 'RUN_FINISHED', threadId: 'conv-1', runId: 'run-1', timestamp: 1786091159000 },
+    ],
+  };
+  const { events } = AGUIHistory.convertMessageHistory(payload);
+  assert.equal(events.length, 2);
+  assert.equal(events[0].type, 'RUN_STARTED');
+});
+
+test('extracts conversation metadata', () => {
+  const converted = AGUIHistory.convertMessageHistory(fixture);
+  assert.equal(converted.conversationId, 'conv-1');
+  assert.equal(converted.sessionName, '夏季连衣裙东南亚素材策略');
+  assert.equal(converted.agentName, 'creative-agent');
+  assert.equal(converted._metaEvents, undefined); // internal field must not leak
+});

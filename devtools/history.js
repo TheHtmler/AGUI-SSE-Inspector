@@ -172,15 +172,26 @@
       // Unknown part_kind values are ignored by design.
     }
 
-    // Task 3 fills these in; shape is complete already.
+    var latestStateSnapshot = null;
+    for (var s = 0; s < metaEvents.length; s++) {
+      var sev = metaEvents[s];
+      if (sev.type === 'STATE_SNAPSHOT' &&
+          (!latestStateSnapshot || (sev.timestamp || 0) > (latestStateSnapshot.timestamp || 0))) {
+        latestStateSnapshot = sev;
+      }
+    }
+
+    var events = detectHistoryPayload(payload && payload.event_history) === 'event-list'
+      ? payload.event_history
+      : [];
+
     return {
       conversationId: conversationId,
       sessionName: payload.session_name || null,
       agentName: payload.agent_name || null,
       groups: groups,
-      latestStateSnapshot: null,
-      events: [],
-      _metaEvents: metaEvents,
+      latestStateSnapshot: latestStateSnapshot,
+      events: events,
     };
   }
 
