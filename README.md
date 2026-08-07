@@ -37,6 +37,12 @@ Reassembles streaming deltas into final results:
 - A status-bar indicator shows hook health; a watchdog re-injects the hook if it is ever lost.
 - Bounded event queue (5,000 entries) with an overflow counter — a runaway stream can't exhaust memory.
 
+**History capture**
+- Detects conversation-history JSON responses (pydantic-ai `message_history` shape, or raw AG-UI event arrays) alongside live streams.
+- History is reconstructed directly in the **Aggregated** view — messages, tool calls with results, and the latest state snapshot — marked with a `HISTORY` badge; no synthetic events are fabricated.
+- The latest history `STATE_SNAPSHOT` seeds state aggregation when a live stream continues a thread without sending its own snapshot.
+- Toolbar **History** toggle turns sniffing off per page; **Import** loads a history JSON file by hand.
+
 **Minimal footprint**
 - Empty `permissions` array; `<all_urls>` host access is used only to inject the capture hook into the pages you inspect.
 - Plain JavaScript, no dependencies, no build step.
@@ -105,10 +111,12 @@ No build step — edit the files, click the reload button on `chrome://extension
 
 ```
 ├── manifest.json          # MV3 manifest
-├── injected.js            # page-context hook: fetch / EventSource interception
+├── injected.js            # page-context hook: fetch / EventSource interception + history sniffing
 ├── devtools/
 │   ├── devtools.js        # panel registration + hook watchdog
+│   ├── history.js         # history payload detection & conversion (pure, Node-testable)
 │   ├── panel.html/.css/.js
+├── tests/                 # node --test unit tests + manual demo page
 └── icons/
 ```
 
