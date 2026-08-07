@@ -426,7 +426,7 @@ function selectEvent(index) {
 
 // --- Delta Aggregation Engine ---
 function computeAggregated() {
-  const groups = [];
+  let groups = [];
   const textMessages = {};   // messageId -> { start, deltas, end, events }
   const toolCalls = {};      // toolCallId -> { start, deltas, end, result, events }
   const reasoning = {};      // messageId -> { start, deltas, end, events }
@@ -638,6 +638,21 @@ function computeAggregated() {
     });
   }
 
+  // State baseline: when the live stream sent no STATE_SNAPSHOT (e.g. a
+  // continued thread), seed from the most recent history snapshot, then let
+  // live STATE_DELTAs apply on top. A live snapshot replaces this baseline.
+  if (stateSnapshot === null) {
+    let best = null;
+    for (const h of state.histories) {
+      const snap = h.latestStateSnapshot;
+      if (snap && snap.snapshot !== undefined &&
+          (best === null || (snap.timestamp || 0) > (best.timestamp || 0))) {
+        best = snap;
+      }
+    }
+    if (best) stateSnapshot = best.snapshot;
+  }
+
   // State
   if (stateSnapshot !== null || stateDeltas.length > 0) {
     let currentState = stateSnapshot ? JSON.parse(JSON.stringify(stateSnapshot)) : {};
@@ -673,6 +688,35 @@ function computeAggregated() {
       completed: true,
       events: [],
     });
+  }
+
+  // --- History merge ---
+  // History groups (complete messages) come first, sorted by their real
+  // timestamps; live groups follow. A live group with the same type+id
+  // (toolCallId / messageId) folds into its history group instead of
+  // duplicating. History groups ignore the connection filter: their connId
+  // is the history endpoint URL, which never correlates with stream URLs.
+  const historyGroups = [];
+  for (const h of state.histories) {
+    for (const g of h.groups) historyGroups.push(g);
+  }
+  historyGroups.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+
+  if (historyGroups.length > 0) {
+    const liveIndexByKey = new Map();
+    groups.forEach((g, i) => liveIndexByKey.set(g.type + '|' + g.id, i));
+    const consumed = new Set();
+    for (const hg of historyGroups) {
+      const li = liveIndexByKey.get(hg.type + '|' + hg.id);
+      if (li === undefined) continue;
+      const live = groups[li];
+      hg.events = hg.events.concat(live.events);
+      if (live.result) hg.result = live.result;
+      if (live.toolResult !== null && live.toolResult !== undefined) hg.toolResult = live.toolResult;
+      hg.mergedWithLive = true;
+      consumed.add(li);
+    }
+    groups = historyGroups.concat(groups.filter((_, i) => !consumed.has(i)));
   }
 
   return groups;
@@ -836,6 +880,7 @@ function renderAggregated() {
         <div class="agg-card-title">
           <span class="agg-card-toggle"></span>
           <span class="event-type-badge type-${cat}">${g.type.toUpperCase()}</span>
+          ${g.source === 'history' ? `<span class="agg-history-badge">${g.mergedWithLive ? 'HISTORY+LIVE' : 'HISTORY'}</span>` : ''}
           <span>${escapeHTML(g.title)}${roleLabel}</span>
           <span style="color:#666">id:${shorten(g.id)}</span>
         </div>
