@@ -1022,21 +1022,36 @@ Replace the final `return groups;` (line 610) with:
     const liveIndexByKey = new Map();
     groups.forEach((g, i) => liveIndexByKey.set(g.type + '|' + g.id, i));
     const consumed = new Set();
+    const mergedHistory = [];
     for (const hg of historyGroups) {
       const li = liveIndexByKey.get(hg.type + '|' + hg.id);
-      if (li === undefined) continue;
+      if (li === undefined) {
+        mergedHistory.push(hg);
+        continue;
+      }
       const live = groups[li];
-      hg.events = hg.events.concat(live.events);
-      if (live.result) hg.result = live.result;
-      if (live.toolResult !== null && live.toolResult !== undefined) hg.toolResult = live.toolResult;
-      hg.mergedWithLive = true;
+      // Fold into a COPY — computeAggregated re-runs on every render, so
+      // mutating the persisted state.histories entries would re-concat the
+      // same live events on every pass.
+      mergedHistory.push({
+        ...hg,
+        events: hg.events.concat(live.events),
+        result: live.result || hg.result,
+        toolResult: live.toolResult !== null && live.toolResult !== undefined ? live.toolResult : hg.toolResult,
+        mergedWithLive: true,
+      });
       consumed.add(li);
     }
-    groups = historyGroups.concat(groups.filter((_, i) => !consumed.has(i)));
+    groups = mergedHistory.concat(groups.filter((_, i) => !consumed.has(i)));
   }
 
   return groups;
 ```
+
+(Amended 2026-08-07: the original version of this block mutated the persisted
+`state.histories` group objects in place; because `computeAggregated` re-runs
+on every render, the same live group would be folded in repeatedly. The merge
+now produces copies. Semantics are otherwise unchanged.)
 
 - [ ] **Step 3: HISTORY badge in `renderAggregated`**
 
