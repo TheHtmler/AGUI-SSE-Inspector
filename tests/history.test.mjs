@@ -35,3 +35,76 @@ test('rejects non-history payloads', () => {
     null
   );
 });
+
+test('converts user-prompt and text parts into text groups', () => {
+  const { groups } = AGUIHistory.convertMessageHistory(fixture);
+  const texts = groups.filter((g) => g.type === 'text');
+  assert.equal(texts.length, 3);
+  assert.equal(texts[0].role, 'user');
+  assert.equal(texts[0].result, '夏季连衣裙东南亚素材策略');
+  assert.equal(texts[1].role, 'assistant');
+  assert.equal(texts[1].result, '正在梳理商品信息...');
+  assert.equal(texts[2].result, '4 张创意卡片已全部生成并提交。\n\n<task_finished />');
+  for (const g of groups) {
+    assert.equal(g.source, 'history');
+    assert.equal(g.completed, true);
+    assert.equal(g.deltaCount, 0);
+    assert.deepEqual(g.events, []);
+  }
+});
+
+test('pairs tool-call and tool-return by tool_call_id', () => {
+  const { groups } = AGUIHistory.convertMessageHistory(fixture);
+  const tools = groups.filter((g) => g.type === 'tool');
+  assert.equal(tools.length, 2);
+
+  const call1 = tools.find((g) => g.id === 'call-1');
+  assert.equal(call1.title, 'Tool Call: read_media_file');
+  assert.deepEqual(call1.result, { path: '/workspace/shared/case1upload.jpg' }); // args string parsed
+  assert.equal(call1.toolResult, 'result A');
+  assert.equal(call1.toolOutcome, 'success');
+
+  const call2 = tools.find((g) => g.id === 'call-2');
+  assert.deepEqual(call2.result, { spec: '{}', type: 'form', title: '请选择创意路径' }); // args object kept
+  assert.deepEqual(call2.toolResult, { submitted: true });
+});
+
+test('sorts groups by part timestamp, not array order', () => {
+  const { groups } = AGUIHistory.convertMessageHistory(fixture);
+  // text part without its own timestamp falls back to the message timestamp.
+  assert.deepEqual(
+    groups.map((g) => g.id),
+    ['hist-run-1-0', 'hist-run-1-1', 'call-1', 'call-2', 'hist-run-1-2']
+  );
+  for (let i = 1; i < groups.length; i++) {
+    assert.ok(groups[i].timestamp >= groups[i - 1].timestamp);
+  }
+});
+
+test('tolerates orphan tool-returns as standalone groups', () => {
+  const payload = {
+    message_history: [
+      {
+        kind: 'request',
+        parts: [
+          {
+            content: 'orphan result',
+            outcome: 'success',
+            part_kind: 'tool-return',
+            timestamp: '2026-08-07T09:00:00Z',
+            tool_name: 'mystery_tool',
+            tool_call_id: 'call-orphan',
+          },
+        ],
+        run_id: 'run-x',
+        timestamp: '2026-08-07T09:00:01Z',
+        conversation_id: 'conv-x',
+      },
+    ],
+  };
+  const { groups } = AGUIHistory.convertMessageHistory(payload);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].title, 'Tool Result (unmatched): mystery_tool');
+  assert.equal(groups[0].toolResult, 'orphan result');
+  assert.equal(groups[0].result, null);
+});

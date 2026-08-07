@@ -48,9 +48,146 @@
     return null;
   }
 
+  function userPromptText(part) {
+    if (Array.isArray(part.content)) {
+      return part.content
+        .map(function (c) { return c && typeof c.text === 'string' ? c.text : ''; })
+        .filter(Boolean)
+        .join('\n');
+    }
+    return typeof part.content === 'string' ? part.content : '';
+  }
+
+  function parseArgs(args) {
+    if (args && typeof args === 'object') return args;
+    if (typeof args === 'string') {
+      try { return JSON.parse(args); } catch (_) { return args; }
+    }
+    return args == null ? '' : String(args);
+  }
+
+  // pydantic-ai message_history payload -> ConvertedHistory (see plan contract).
+  function convertMessageHistory(payload) {
+    var messages = (payload && Array.isArray(payload.message_history)) ? payload.message_history : [];
+    var conversationId = null;
+    var entries = [];
+
+    // Flatten to (message, part) entries; sort by part timestamp, falling
+    // back to the message timestamp, then to original order.
+    for (var i = 0; i < messages.length; i++) {
+      var msg = messages[i] || {};
+      if (!conversationId && msg.conversation_id) conversationId = msg.conversation_id;
+      var parts = Array.isArray(msg.parts) ? msg.parts : [];
+      for (var j = 0; j < parts.length; j++) {
+        var part = parts[j] || {};
+        entries.push({
+          time: Date.parse(part.timestamp) || Date.parse(msg.timestamp) || 0,
+          seq: entries.length,
+          msg: msg,
+          part: part,
+        });
+      }
+    }
+    entries.sort(function (a, b) { return (a.time - b.time) || (a.seq - b.seq); });
+
+    var groups = [];
+    var toolByCallId = {};
+    var metaEvents = [];
+    var textSeq = 0;
+    var toolSeq = 0;
+    var returnSeq = 0;
+
+    for (var k = 0; k < entries.length; k++) {
+      var e = entries[k];
+      var p = e.part;
+
+      // AG-UI events embedded in part metadata (e.g. STATE_SNAPSHOT).
+      if (Array.isArray(p.metadata)) {
+        for (var m = 0; m < p.metadata.length; m++) {
+          var ev = p.metadata[m];
+          if (ev && typeof ev === 'object' && typeof ev.type === 'string') metaEvents.push(ev);
+        }
+      }
+
+      if (p.part_kind === 'user-prompt' || p.part_kind === 'text') {
+        var isUser = p.part_kind === 'user-prompt';
+        var text = isUser
+          ? userPromptText(p)
+          : (typeof p.content === 'string' ? p.content : JSON.stringify(p.content));
+        groups.push({
+          type: 'text',
+          title: 'Text Message',
+          id: 'hist-' + (e.msg.run_id || 'norun') + '-' + (textSeq++),
+          role: isUser ? 'user' : 'assistant',
+          result: text,
+          resultType: 'text',
+          deltaCount: 0,
+          completed: true,
+          events: [],
+          source: 'history',
+          timestamp: e.time,
+        });
+      } else if (p.part_kind === 'tool-call') {
+        var argsResult = parseArgs(p.args);
+        var toolGroup = {
+          type: 'tool',
+          title: 'Tool Call: ' + (p.tool_name || '?'),
+          id: p.tool_call_id || ('hist-tool-' + (toolSeq++)),
+          result: argsResult,
+          resultType: (argsResult && typeof argsResult === 'object') ? 'json' : 'text',
+          toolResult: null,
+          toolOutcome: null,
+          deltaCount: 0,
+          completed: true,
+          events: [],
+          source: 'history',
+          timestamp: e.time,
+        };
+        groups.push(toolGroup);
+        if (p.tool_call_id) toolByCallId[p.tool_call_id] = toolGroup;
+      } else if (p.part_kind === 'tool-return') {
+        var target = p.tool_call_id ? toolByCallId[p.tool_call_id] : null;
+        if (target) {
+          target.toolResult = p.content !== undefined ? p.content : null;
+          target.toolOutcome = p.outcome || null;
+        } else {
+          // Orphan return (call not in this payload / arrived earlier):
+          // keep it as a standalone result-only group; never drop data.
+          groups.push({
+            type: 'tool',
+            title: 'Tool Result (unmatched): ' + (p.tool_name || '?'),
+            id: p.tool_call_id || ('hist-return-' + (returnSeq++)),
+            result: null,
+            resultType: 'json',
+            toolResult: p.content !== undefined ? p.content : null,
+            toolOutcome: p.outcome || null,
+            deltaCount: 0,
+            completed: true,
+            events: [],
+            source: 'history',
+            timestamp: e.time,
+          });
+        }
+      }
+      // Unknown part_kind values are ignored by design.
+    }
+
+    // Task 3 fills these in; shape is complete already.
+    return {
+      conversationId: conversationId,
+      sessionName: payload.session_name || null,
+      agentName: payload.agent_name || null,
+      groups: groups,
+      latestStateSnapshot: null,
+      events: [],
+      _metaEvents: metaEvents,
+    };
+  }
+
   var api = {
     KNOWN_EVENT_TYPES: KNOWN_EVENT_TYPES,
     detectHistoryPayload: detectHistoryPayload,
+    convertMessageHistory: convertMessageHistory,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.AGUIHistory = api;
