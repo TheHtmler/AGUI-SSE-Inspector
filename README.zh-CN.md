@@ -37,6 +37,12 @@ AG-UI 后端以 SSE 或 NDJSON 事件的形式流式输出智能体活动——�
 - 状态栏指示器实时显示 hook 健康状态；看门狗会在 hook 丢失时自动重新注入。
 - 有界事件队列（5,000 条）并带溢出计数——失控的流不会耗尽内存。
 
+**历史消息捕获**
+- 在实时流之外，还能识别会话历史的 JSON 响应（pydantic-ai 的 `message_history` 结构，或原始 AG-UI 事件数组）。
+- 历史直接在 **Aggregated** 视图中还原——消息、带结果的工具调用、最新状态快照——并带 `HISTORY` 徽标；不伪造任何合成事件。
+- 当实时流续跑线程而未携带自己的快照时，用最新的历史 `STATE_SNAPSHOT` 作为状态聚合的基线。
+- 工具栏 **History** 开关可按页面关闭嗅探；**Import** 支持手动导入历史 JSON 文件。
+
 **极简占用**
 - `permissions` 为空数组；`<all_urls>` 主机权限仅用于向你检查的页面注入捕获 hook。
 - 纯 JavaScript 实现，无依赖，无构建步骤。
@@ -103,10 +109,12 @@ AG-UI 后端以 SSE 或 NDJSON 事件的形式流式输出智能体活动——�
 
 ```
 ├── manifest.json          # MV3 清单
-├── injected.js            # 页面上下文 hook：拦截 fetch / EventSource
+├── injected.js            # 页面上下文 hook：拦截 fetch / EventSource + 历史消息嗅探
 ├── devtools/
 │   ├── devtools.js        # 面板注册 + hook 看门狗
+│   ├── history.js         # 历史载荷检测与转换（纯函数，可用 Node 测试）
 │   ├── panel.html/.css/.js
+├── tests/                 # node --test 单元测试 + 手动验证 demo 页
 └── icons/
 ```
 
