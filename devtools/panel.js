@@ -447,6 +447,13 @@ function computeAggregated() {
     ? state.events.filter(e => e.connection === state.filterConnection)
     : state.events;
 
+  // History entries appear in the connection filter under their own connId
+  // ('IMPORT …' or the history endpoint URL). When one is selected, show only
+  // that history; stream connections keep folding all histories in, since
+  // history URLs never correlate with stream URLs.
+  const isolateHistory = !!(state.filterConnection &&
+    state.histories.some(h => h.connId === state.filterConnection));
+
   // Deduplicate: skip events with same type + id + delta from different connections
   const seen = new Set();
   for (const evt of events) {
@@ -651,6 +658,7 @@ function computeAggregated() {
   if (stateSnapshot === null) {
     let best = null;
     for (const h of state.histories) {
+      if (isolateHistory && h.connId !== state.filterConnection) continue;
       const snap = h.latestStateSnapshot;
       if (snap && snap.snapshot !== undefined &&
           (best === null || (snap.timestamp || 0) > (best.timestamp || 0))) {
@@ -701,10 +709,12 @@ function computeAggregated() {
   // History groups (complete messages) come first, sorted by their real
   // timestamps; live groups follow. A live group with the same type+id
   // (toolCallId / messageId) folds into its history group instead of
-  // duplicating. History groups ignore the connection filter: their connId
-  // is the history endpoint URL, which never correlates with stream URLs.
+  // duplicating. Stream connections fold in every history (history endpoint
+  // URLs never correlate with stream URLs); selecting a history entry itself
+  // narrows the merge to that history alone (see isolateHistory above).
   const historyGroups = [];
   for (const h of state.histories) {
+    if (isolateHistory && h.connId !== state.filterConnection) continue;
     for (const g of h.groups) historyGroups.push(g);
   }
   historyGroups.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
@@ -1018,6 +1028,7 @@ function setupEventHandlers() {
   document.getElementById('connectionFilter').addEventListener('change', (e) => {
     state.filterConnection = e.target.value;
     renderEventList();
+    renderAggregated();
   });
 
   let searchTimeout;
