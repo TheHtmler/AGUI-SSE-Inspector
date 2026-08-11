@@ -845,6 +845,14 @@ function renderAggregated() {
   const container = document.getElementById('aggregatedList');
   const groups = computeAggregated();
 
+  // The rebuild below wipes DOM state — remember which cards are expanded
+  // (by stable key, not position) so live event batches don't collapse what
+  // the user opened.
+  const expandedKeys = new Set();
+  container.querySelectorAll('.agg-card.expanded').forEach(el => {
+    if (el.dataset.cardKey) expandedKeys.add(el.dataset.cardKey);
+  });
+
   if (groups.length === 0) {
     container.innerHTML = '<div class="detail-placeholder">No aggregated data yet</div>';
     return;
@@ -903,7 +911,7 @@ function renderAggregated() {
         </div>
       </div>` : '';
 
-    return `<div class="agg-card" data-idx="${i}">
+    return `<div class="agg-card" data-idx="${i}" data-card-key="${escapeHTML(g.type + '|' + g.id)}">
       <div class="agg-card-header">
         <div class="agg-card-title">
           <span class="agg-card-toggle"></span>
@@ -927,6 +935,11 @@ function renderAggregated() {
       </div>
     </div>`;
   }).join('');
+
+  // Restore the expansion state captured before the rebuild.
+  container.querySelectorAll('.agg-card').forEach(el => {
+    if (expandedKeys.has(el.dataset.cardKey)) el.classList.add('expanded');
+  });
 
   // Toggle handlers
   container.querySelectorAll('.agg-card-header').forEach(el => {
