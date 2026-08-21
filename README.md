@@ -41,6 +41,7 @@ Reassembles streaming deltas into final results:
 - Detects conversation-history JSON responses (pydantic-ai `message_history` shape, or raw AG-UI event arrays) alongside live streams.
 - History is reconstructed directly in the **Aggregated** view — messages, tool calls with results, and the latest state snapshot — marked with a `HISTORY` badge; no synthetic events are fabricated.
 - The latest history `STATE_SNAPSHOT` seeds state aggregation when a live stream continues a thread without sending its own snapshot.
+- Selecting a stream connection in the connection filter narrows merged history to the same session (matched via `threadId` ↔ `conversation_id`); selecting a history entry shows that history alone.
 - Toolbar **History** toggle turns sniffing off per page; **Import** loads a history JSON file by hand.
 
 **Minimal footprint**
