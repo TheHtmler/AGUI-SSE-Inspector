@@ -447,12 +447,36 @@ function computeAggregated() {
     ? state.events.filter(e => e.connection === state.filterConnection)
     : state.events;
 
-  // History entries appear in the connection filter under their own connId
-  // ('IMPORT …' or the history endpoint URL). When one is selected, show only
-  // that history; stream connections keep folding all histories in, since
-  // history URLs never correlate with stream URLs.
-  const isolateHistory = !!(state.filterConnection &&
-    state.histories.some(h => h.connId === state.filterConnection));
+  // Correlate connections to AG-UI threads (RUN_STARTED & co. carry a
+  // threadId) so a filtered view can fold in history from the same session.
+  const connThreads = new Map(); // connId -> Set<threadId>
+  for (const evt of state.events) {
+    const tid = evt.data && evt.data.threadId;
+    if (typeof tid === 'string' && tid) {
+      let set = connThreads.get(evt.connection);
+      if (!set) connThreads.set(evt.connection, (set = new Set()));
+      set.add(tid);
+    }
+  }
+
+  // Which captured histories participate in this view:
+  //   - no filter: all of them fold in
+  //   - a history entry selected (its own connId, 'IMPORT …' or the history
+  //     endpoint URL): that history alone
+  //   - a stream connection selected: only histories whose conversationId
+  //     matches one of the connection's threadIds (same session); when
+  //     nothing matches, the view stays strictly limited to live data
+  let includedHistories;
+  if (!state.filterConnection) {
+    includedHistories = state.histories;
+  } else if (state.histories.some(h => h.connId === state.filterConnection)) {
+    includedHistories = state.histories.filter(h => h.connId === state.filterConnection);
+  } else {
+    const threads = connThreads.get(state.filterConnection);
+    includedHistories = threads
+      ? state.histories.filter(h => h.conversationId && threads.has(h.conversationId))
+      : [];
+  }
 
   // Deduplicate: skip events with same type + id + delta from different connections
   const seen = new Set();
@@ -657,8 +681,7 @@ function computeAggregated() {
   // live STATE_DELTAs apply on top. A live snapshot replaces this baseline.
   if (stateSnapshot === null) {
     let best = null;
-    for (const h of state.histories) {
-      if (isolateHistory && h.connId !== state.filterConnection) continue;
+    for (const h of includedHistories) {
       const snap = h.latestStateSnapshot;
       if (snap && snap.snapshot !== undefined &&
           (best === null || (snap.timestamp || 0) > (best.timestamp || 0))) {
@@ -709,12 +732,12 @@ function computeAggregated() {
   // History groups (complete messages) come first, sorted by their real
   // timestamps; live groups follow. A live group with the same type+id
   // (toolCallId / messageId) folds into its history group instead of
-  // duplicating. Stream connections fold in every history (history endpoint
-  // URLs never correlate with stream URLs); selecting a history entry itself
-  // narrows the merge to that history alone (see isolateHistory above).
+  // duplicating. Which histories participate depends on the connection
+  // filter (see includedHistories above): all of them when unfiltered, the
+  // selected entry alone for history connections, or just the same-session
+  // histories for a stream connection.
   const historyGroups = [];
-  for (const h of state.histories) {
-    if (isolateHistory && h.connId !== state.filterConnection) continue;
+  for (const h of includedHistories) {
     for (const g of h.groups) historyGroups.push(g);
   }
   historyGroups.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
