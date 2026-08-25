@@ -28,11 +28,23 @@ test('rejects non-history payloads', () => {
   assert.equal(AGUIHistory.detectHistoryPayload(null), null);
   assert.equal(AGUIHistory.detectHistoryPayload({}), null);
   assert.equal(AGUIHistory.detectHistoryPayload([]), null);
-  assert.equal(AGUIHistory.detectHistoryPayload([{ type: 'NOT_A_REAL_TYPE' }]), null);
+  assert.equal(AGUIHistory.detectHistoryPayload([{ type: 42 }]), null); // non-string type
+  assert.equal(AGUIHistory.detectHistoryPayload([{ name: 'no-type' }]), null); // missing type
+  assert.equal(AGUIHistory.detectHistoryPayload(['just-a-string']), null); // non-object item
   assert.equal(AGUIHistory.detectHistoryPayload({ message_history: 'nope' }), null);
   assert.equal(
     AGUIHistory.detectHistoryPayload({ message_history: [{ kind: 'weird', parts: [] }] }),
     null
+  );
+});
+
+test('accepts custom extension events by structure, not a type whitelist', () => {
+  assert.equal(
+    AGUIHistory.detectHistoryPayload([
+      { type: 'CUSTOM', timestamp: 1787625269403, name: 'SubAgent', value: { type: 'SubAgentToolCall' } },
+      { type: 'VENDOR_SPECIFIC_TYPE', foo: 1 },
+    ]),
+    'event-list'
   );
 });
 
@@ -138,7 +150,7 @@ test('returns empty events when event_history is not a valid event list', () => 
   assert.deepEqual(
     AGUIHistory.convertMessageHistory({
       message_history: fixture.message_history,
-      event_history: [{ type: 'NOT_A_REAL_TYPE' }],
+      event_history: [{ type: 42 }],
     }).events,
     []
   );
@@ -149,6 +161,22 @@ test('returns empty events when event_history is not a valid event list', () => 
     }).events,
     []
   );
+});
+
+test('passes CUSTOM event_history entries through conversion', () => {
+  const custom = {
+    type: 'CUSTOM',
+    timestamp: 1787625269403,
+    name: 'SubAgent',
+    value: { type: 'SubAgentToolCall', toolCall: { toolCallId: 'tc-1' } },
+  };
+  const { events } = AGUIHistory.convertMessageHistory({
+    message_history: fixture.message_history,
+    event_history: [{ type: 'RUN_STARTED', threadId: 't', runId: 'r' }, custom],
+  });
+  assert.equal(events.length, 2);
+  assert.equal(events[1].name, 'SubAgent');
+  assert.equal(events[1].value.toolCall.toolCallId, 'tc-1');
 });
 
 test('extracts conversation metadata', () => {

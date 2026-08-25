@@ -189,3 +189,29 @@ test('events view filtering is strict by connection (regression)', () => {
   assert.equal(filtered.length, 4);
   assert.ok(filtered.every((e) => e.connection === CONN_A));
 });
+
+test('CUSTOM and vendor-specific extension events produce custom cards', () => {
+  const customs = [
+    {
+      type: 'CUSTOM', timestamp: 4000, name: 'SubAgent',
+      value: { type: 'SubAgentToolCall', toolCall: { toolCallId: 'tc-1', toolCallName: 'ask_user' } },
+    },
+    { type: 'VENDOR_SPECIFIC_TYPE', timestamp: 4001, payload: { x: 1 } },
+  ];
+  for (const data of customs) {
+    panel.state.events.push({
+      index: panel.state.events.length, data, connection: CONN_A, timestamp: data.timestamp,
+    });
+  }
+  const groups = panel.computeAggregated();
+  const cards = groups.filter((g) => g.type === 'custom');
+  assert.equal(cards.length, 2);
+
+  assert.equal(cards[0].title, 'Custom: SubAgent');
+  assert.deepEqual(cards[0].result, customs[0].value); // value rendered, not the wrapper
+  assert.equal(cards[0].events.length, 1);
+
+  // Unknown types fall back to the type name and render the whole payload.
+  assert.equal(cards[1].title, 'Custom: VENDOR_SPECIFIC_TYPE');
+  assert.deepEqual(cards[1].result, customs[1]);
+});

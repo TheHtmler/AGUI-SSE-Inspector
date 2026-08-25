@@ -5,20 +5,12 @@
 (function (root) {
   'use strict';
 
+  // Event-like payloads: any object with a non-empty string `type`. Custom
+  // extension events (AG-UI CUSTOM or vendor-specific types) are accepted
+  // structurally — there is no fixed type whitelist.
   // Keep in sync with the page-side copy in injected.js.
-  var KNOWN_EVENT_TYPES = [
-    'RUN_STARTED', 'RUN_FINISHED', 'RUN_ERROR', 'STEP_STARTED', 'STEP_FINISHED',
-    'TEXT_MESSAGE_START', 'TEXT_MESSAGE_CONTENT', 'TEXT_MESSAGE_END', 'TEXT_MESSAGE_CHUNK',
-    'TOOL_CALL_START', 'TOOL_CALL_ARGS', 'TOOL_CALL_END', 'TOOL_CALL_RESULT', 'TOOL_CALL_CHUNK',
-    'STATE_SNAPSHOT', 'STATE_DELTA', 'MESSAGES_SNAPSHOT',
-    'REASONING_START', 'REASONING_MESSAGE_START', 'REASONING_MESSAGE_CONTENT',
-    'REASONING_MESSAGE_END', 'REASONING_MESSAGE_CHUNK', 'REASONING_END',
-    'REASONING_ENCRYPTED_VALUE',
-    'ACTIVITY_SNAPSHOT', 'ACTIVITY_DELTA', 'RAW', 'CUSTOM',
-  ];
-
-  function isKnownEventType(t) {
-    return KNOWN_EVENT_TYPES.indexOf(t) !== -1;
+  function isEventLike(e) {
+    return !!e && typeof e === 'object' && typeof e.type === 'string' && e.type.length > 0;
   }
 
   // Returns 'message-history' | 'event-list' | null.
@@ -29,9 +21,7 @@
     if (Array.isArray(json)) {
       if (json.length === 0) return null;
       var evSample = json.slice(0, 5);
-      var allEvents = evSample.every(function (e) {
-        return e && typeof e === 'object' && typeof e.type === 'string' && isKnownEventType(e.type);
-      });
+      var allEvents = evSample.every(isEventLike);
       return allEvents ? 'event-list' : null;
     }
 
@@ -196,7 +186,6 @@
   }
 
   var api = {
-    KNOWN_EVENT_TYPES: KNOWN_EVENT_TYPES,
     detectHistoryPayload: detectHistoryPayload,
     convertMessageHistory: convertMessageHistory,
   };

@@ -56,6 +56,7 @@ function getEventSummary(event) {
     case 'REASONING_MESSAGE_CONTENT': return truncate(data.delta, 40);
     case 'ACTIVITY_SNAPSHOT': return `${data.activityType || ''} msg:${shorten(data.messageId)}`;
     case 'ACTIVITY_DELTA': return `ops:${(data.patch || []).length}`;
+    case 'CUSTOM': return data.name || '';
     case 'STREAM_ERROR': return data.error || '';
     case 'STREAM_DISCONNECT': return `reason:${data.reason || '?'}`;
     case 'HISTORY_LOADED': return `msgs:${data.messageCount} conv:${shorten(data.conversationId)}`;
@@ -441,6 +442,7 @@ function computeAggregated() {
   const stateDeltas = [];
   let activitySnapshots = {}; // messageId -> snapshot
   const activityDeltas = {};  // messageId -> [deltas]
+  const customEvents = [];    // CUSTOM + structurally-matched extension events
 
   // Apply connection filter to avoid merging duplicates from multiple connections
   const events = state.filterConnection
@@ -483,7 +485,7 @@ function computeAggregated() {
   for (const evt of events) {
     const d = evt.data;
     // Deduplicate events from multiple connections with same content
-    const dedupKey = d.type + '|' + (d.messageId || d.toolCallId || '') + '|' + evt.timestamp;
+    const dedupKey = d.type + '|' + (d.messageId || d.toolCallId || d.name || '') + '|' + evt.timestamp;
     if (seen.has(dedupKey)) continue;
     seen.add(dedupKey);
 
@@ -568,6 +570,16 @@ function computeAggregated() {
       case 'ACTIVITY_DELTA':
         activityDeltas[d.messageId] = activityDeltas[d.messageId] || [];
         activityDeltas[d.messageId].push(d.patch);
+        break;
+      case 'CUSTOM':
+        customEvents.push(evt);
+        break;
+      default:
+        // Vendor-specific extension events (unknown type, but structurally
+        // event-like): surface them as custom cards instead of dropping them.
+        if (typeof d.type === 'string' && !(d.type in TYPE_CATEGORIES)) {
+          customEvents.push(evt);
+        }
         break;
     }
   }
@@ -725,6 +737,24 @@ function computeAggregated() {
       deltaCount: deltas.length,
       completed: true,
       events: [],
+    });
+  }
+
+  // Custom extension events: AG-UI CUSTOM events and vendor-specific types
+  // matched structurally. One card per event; the value (or the whole
+  // payload when there is no `value` key) is rendered as a JSON tree.
+  for (const evt of customEvents) {
+    const d = evt.data;
+    const label = d.type === 'CUSTOM' ? (d.name || '?') : d.type;
+    groups.push({
+      type: 'custom',
+      title: `Custom: ${label}`,
+      id: (d.name || d.type || 'custom') + '#' + (evt.index + 1),
+      result: d.value !== undefined ? d.value : d,
+      resultType: 'json',
+      deltaCount: 0,
+      completed: true,
+      events: [evt],
     });
   }
 
