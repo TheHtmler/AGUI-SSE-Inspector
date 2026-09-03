@@ -1,74 +1,9 @@
 // Tests for connection-filter behavior in the Aggregated view (panel.js).
-// panel.js is DOM-coupled at load time (init() runs immediately), so we load
-// it with a minimal DOM shim and reach into its internals via `new Function`.
+// The DOM/chrome shim lives in helpers/panel-harness.mjs.
 // Run: node --test tests/aggregated-filter.test.mjs
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
-import { createRequire } from 'node:module';
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-globalThis.AGUIHistory = createRequire(import.meta.url)('../devtools/history.js');
-
-function makeEl(id = '') {
-  return {
-    id,
-    children: [],
-    style: {},
-    dataset: {},
-    classList: {
-      _s: new Set(),
-      add(c) { this._s.add(c); },
-      remove(c) { this._s.delete(c); },
-      toggle(c, force) {
-        if (force === undefined) { this._s.has(c) ? this._s.delete(c) : this._s.add(c); }
-        else if (force) this._s.add(c); else this._s.delete(c);
-      },
-      contains(c) { return this._s.has(c); },
-    },
-    innerHTML: '',
-    textContent: '',
-    value: '',
-    addEventListener() {},
-    removeEventListener() {},
-    querySelectorAll() { return []; },
-    querySelector() { return null; },
-    click() {},
-    closest() { return null; },
-    getAttribute() { return null; },
-    appendChild(c) { this.children.push(c); return c; },
-  };
-}
-
-const IDS = [
-  'hookStatus', 'eventList', 'eventCount', 'connectionCount', 'detailPlaceholder',
-  'detailContent', 'aggregatedList', 'connectionFilter', 'clearBtn', 'typeFilter',
-  'searchInput', 'historyToggle', 'importFile', 'importBtn', 'resizer',
-];
-
-function loadPanel() {
-  const registry = Object.fromEntries(IDS.map((id) => [id, makeEl(id)]));
-  globalThis.document = {
-    getElementById: (id) => registry[id] || null,
-    querySelectorAll: () => [],
-    querySelector: () => null,
-    addEventListener: () => {},
-    createElement: () => makeEl(),
-  };
-  // The panel's network polling / health probes are irrelevant here and would
-  // otherwise keep the test process alive: never invoke eval callbacks, and
-  // neutralize the 2s health-check interval.
-  globalThis.chrome = {
-    devtools: { inspectedWindow: { eval: () => {} } },
-  };
-  globalThis.setInterval = () => 0;
-  const src = readFileSync(join(__dirname, '..', 'devtools', 'panel.js'), 'utf8');
-  return new Function(src + `
-    return { state, computeAggregated, ingestHistory, getFilteredEvents };
-  `)();
-}
+import { loadPanel } from './helpers/panel-harness.mjs';
 
 // --- Fixtures ---------------------------------------------------------------
 const CONN_A = 'POST http://localhost:8000/agent?thread=A';

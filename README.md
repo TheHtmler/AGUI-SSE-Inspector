@@ -74,6 +74,7 @@ Works in Chrome, Edge, and other Chromium browsers that support Manifest V3 DevT
 3. Trigger an agent run. Events appear live in the **Events** tab; click any row to inspect its full payload.
 4. Switch to **Aggregated** to see the reconstructed messages, tool calls, state, and activities.
 5. Use the type filter, connection filter, and search box to narrow things down. **Clear** resets the capture.
+6. Reloading the page starts a fresh capture — events, aggregated cards, and connections from the previous load are dropped. Check **Preserve log** to keep them across reloads; a `PAGE_NAVIGATED` marker then shows where each load began.
 
 > Tip: the hook is installed in every frame (`all_frames`), so agents running inside iframes are captured too.
 

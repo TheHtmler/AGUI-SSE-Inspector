@@ -31,6 +31,7 @@ const TYPE_CATEGORIES = {
   RAW: 'other', CUSTOM: 'other',
   HISTORY_LOADED: 'other',
   STREAM_ERROR: 'lifecycle', STREAM_DISCONNECT: 'lifecycle',
+  PAGE_NAVIGATED: 'lifecycle',
 };
 
 function getTypeCategory(type) {
@@ -60,6 +61,7 @@ function getEventSummary(event) {
     case 'STREAM_ERROR': return data.error || '';
     case 'STREAM_DISCONNECT': return `reason:${data.reason || '?'}`;
     case 'HISTORY_LOADED': return `msgs:${data.messageCount} conv:${shorten(data.conversationId)}`;
+    case 'PAGE_NAVIGATED': return truncate(data.url || '', 60);
     default: return '';
   }
 }
@@ -90,6 +92,76 @@ function setHookStatus(healthy) {
     dot.className = 'hook-status ' + (healthy ? 'hook-ok' : 'hook-lost');
     dot.title = healthy ? 'Hook active' : 'Hook lost — devtools.js will re-inject';
   }
+}
+
+// --- Capture reset ---
+// Drops everything the panel has captured. `drainPageQueue` also empties the
+// page-side queue — right for the Clear button, wrong for a page load: that
+// queue died with the old document, and the new one may already hold events
+// from the fresh load that we still want.
+function resetCapture(opts) {
+  const drainPageQueue = !!(opts && opts.drainPageQueue);
+
+  state.events = [];
+  state.connections = [];
+  state.histories = [];
+  state.selectedEvent = null;
+  // The connections it pointed at are gone; leaving it set would filter the
+  // new page's events out of both views.
+  state.filterConnection = '';
+  const connSelect = document.getElementById('connectionFilter');
+  if (connSelect) connSelect.value = '';
+
+  document.getElementById('detailPlaceholder').style.display = '';
+  document.getElementById('detailContent').style.display = 'none';
+  document.getElementById('detailContent').innerHTML = '';
+
+  updateConnectionFilter();
+  renderEventList();
+  renderAggregated();
+  updateStatusbar();
+
+  if (drainPageQueue) {
+    chrome.devtools.inspectedWindow.eval(
+      'if (window.__AGUI_SSE_QUEUE__) { window.__AGUI_SSE_QUEUE__.length = 0; window.__AGUI_SSE_QUEUE__.__overflow = 0; } void 0;'
+    );
+  }
+}
+
+// --- Page navigation ---
+// The panel document outlives the inspected page, so without this a reload
+// leaves the previous load's events and aggregated cards on screen forever.
+// Reset on navigation by default (DevTools' own Network panel convention);
+// "Preserve log" keeps the old capture and just marks the boundary.
+function isPreserveLogEnabled() {
+  const el = document.getElementById('preserveLog');
+  return !!(el && el.checked);
+}
+
+function handleNavigated(url) {
+  if (isPreserveLogEnabled()) {
+    state.events.push({
+      index: state.events.length,
+      data: { type: 'PAGE_NAVIGATED', url: url || '' },
+      connection: '',
+      timestamp: Date.now(),
+    });
+    renderEventList();
+    updateStatusbar();
+  } else {
+    resetCapture();
+  }
+
+  // __AGUI_HISTORY_ENABLED__ lived on the document we just left, so the new
+  // one starts at the default (enabled). Re-apply the toggle, and once more
+  // shortly after in case this eval still landed on the outgoing document.
+  applyHistoryToggle();
+  setTimeout(applyHistoryToggle, 300);
+}
+
+function setupNavigationListener() {
+  if (!chrome.devtools.network || !chrome.devtools.network.onNavigated) return;
+  chrome.devtools.network.onNavigated.addListener(handleNavigated);
 }
 
 // --- Queue polling ---
@@ -1025,6 +1097,16 @@ function updateStatusbar() {
   document.getElementById('connectionCount').textContent = `${state.connections.length} connections`;
 }
 
+// Mirror the History checkbox into the page context (read by injected.js on
+// every JSON response). Must be re-applied after each page load.
+function applyHistoryToggle() {
+  const el = document.getElementById('historyToggle');
+  const enabled = !el || el.checked;
+  chrome.devtools.inspectedWindow.eval(
+    'window.__AGUI_HISTORY_ENABLED__ = ' + (enabled ? 'true' : 'false') + '; void 0;'
+  );
+}
+
 // --- Resizer ---
 function setupResizer() {
   const resizer = document.getElementById('resizer');
@@ -1069,21 +1151,7 @@ function setupTabs() {
 // --- Event Handlers ---
 function setupEventHandlers() {
   document.getElementById('clearBtn').addEventListener('click', () => {
-    state.events = [];
-    state.connections = [];
-    state.histories = [];
-    state.selectedEvent = null;
-    document.getElementById('eventList').innerHTML = '';
-    document.getElementById('detailPlaceholder').style.display = '';
-    document.getElementById('detailContent').style.display = 'none';
-    document.getElementById('detailContent').innerHTML = '';
-    updateConnectionFilter();
-    updateStatusbar();
-    renderAggregated();
-    // Drain the page-side queue and reset overflow counter
-    chrome.devtools.inspectedWindow.eval(
-      'if (window.__AGUI_SSE_QUEUE__) { window.__AGUI_SSE_QUEUE__.length = 0; window.__AGUI_SSE_QUEUE__.__overflow = 0; } void 0;'
-    );
+    resetCapture({ drainPageQueue: true });
   });
 
   document.getElementById('typeFilter').addEventListener('change', (e) => {
@@ -1106,11 +1174,7 @@ function setupEventHandlers() {
     }, 200);
   });
 
-  document.getElementById('historyToggle').addEventListener('change', (e) => {
-    chrome.devtools.inspectedWindow.eval(
-      'window.__AGUI_HISTORY_ENABLED__ = ' + (e.target.checked ? 'true' : 'false') + '; void 0;'
-    );
-  });
+  document.getElementById('historyToggle').addEventListener('change', applyHistoryToggle);
 
   const importFile = document.getElementById('importFile');
   document.getElementById('importBtn').addEventListener('click', () => importFile.click());
@@ -1151,6 +1215,7 @@ function init() {
   setupTabs();
   setupResizer();
   setupEventHandlers();
+  setupNavigationListener();
   setupNetworkListener();
   updateStatusbar();
 }

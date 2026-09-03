@@ -555,7 +555,8 @@ select:focus, input[type="text"]:focus {
 }
 
 /* History capture UI */
-.history-toggle {
+.history-toggle,
+.preserve-toggle {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -566,7 +567,8 @@ select:focus, input[type="text"]:focus {
   white-space: nowrap;
 }
 
-.history-toggle:hover {
+.history-toggle:hover,
+.preserve-toggle:hover {
   color: #d4d4d4;
 }
 
