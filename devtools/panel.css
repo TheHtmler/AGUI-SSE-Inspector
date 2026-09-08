@@ -135,6 +135,19 @@ select:focus, input[type="text"]:focus {
   background: #094771;
 }
 
+/* Aggregated tab only: no card selected yet, so there's nothing to preview
+   — collapse the detail side entirely instead of reserving space for an
+   empty placeholder, and let the list use the full width. */
+#aggregatedSplitPane.agg-detail-collapsed .detail-pane,
+#aggregatedSplitPane.agg-detail-collapsed #aggResizer {
+  display: none;
+}
+
+#aggregatedSplitPane.agg-detail-collapsed #aggregatedListPane {
+  width: 100% !important;
+  border-right: none;
+}
+
 .detail-pane {
   flex: 1;
   overflow: auto;

@@ -3,7 +3,12 @@
 // Run: node --test tests/aggregated-filter.test.mjs
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
 import { loadPanel } from './helpers/panel-harness.mjs';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // --- Fixtures ---------------------------------------------------------------
 const CONN_A = 'POST http://localhost:8000/agent?thread=A';
@@ -205,6 +210,16 @@ test('selecting an aggregated item shows its detail and survives a live re-rende
   assert.ok(panel.elements.aggDetailContent.innerHTML.includes('live text A'));
 });
 
+test('the aggregated detail pane starts collapsed in the static markup (regression)', () => {
+  const html = readFileSync(join(__dirname, '..', 'devtools', 'panel.html'), 'utf8');
+  const match = html.match(/<div class="([^"]*)" id="aggregatedSplitPane">/);
+  assert.ok(match, 'expected #aggregatedSplitPane in panel.html');
+  assert.ok(
+    match[1].split(/\s+/).includes('agg-detail-collapsed'),
+    'the split pane should start collapsed so no card preview is open by default'
+  );
+});
+
 test('the detail pane can be closed, via the close button or by re-clicking the open card', () => {
   panel.state.filterConnection = CONN_A;
   const groups = panel.computeAggregated();
@@ -213,6 +228,7 @@ test('the detail pane can be closed, via the close button or by re-clicking the 
   panel.selectAggregatedItem(panel.aggCardKey(target), groups);
   assert.equal(panel.state.selectedAggKey, 'text|mA');
   assert.equal(panel.elements.aggDetailClose.style.display, 'flex');
+  assert.ok(!panel.elements.aggregatedSplitPane.classList.contains('agg-detail-collapsed'));
 
   // The close (✕) button clears the selection and hides the pane.
   panel.closeAggDetail();
@@ -221,6 +237,7 @@ test('the detail pane can be closed, via the close button or by re-clicking the 
   assert.equal(panel.elements.aggDetailContent.innerHTML, '');
   assert.equal(panel.elements.aggDetailPlaceholder.style.display, '');
   assert.equal(panel.elements.aggDetailClose.style.display, 'none');
+  assert.ok(panel.elements.aggregatedSplitPane.classList.contains('agg-detail-collapsed'));
 
   // Re-selecting then clicking the same card again is an equivalent close.
   panel.selectAggregatedItem(panel.aggCardKey(target), groups);
@@ -228,11 +245,13 @@ test('the detail pane can be closed, via the close button or by re-clicking the 
   panel.selectAggregatedItem(panel.aggCardKey(target), groups);
   assert.equal(panel.state.selectedAggKey, null);
   assert.equal(panel.elements.aggDetailContent.style.display, 'none');
+  assert.ok(panel.elements.aggregatedSplitPane.classList.contains('agg-detail-collapsed'));
 
   // Staying closed across a live re-render — it must not silently reopen.
   panel.renderAggregated();
   assert.equal(panel.state.selectedAggKey, null);
   assert.equal(panel.elements.aggDetailContent.style.display, 'none');
+  assert.ok(panel.elements.aggregatedSplitPane.classList.contains('agg-detail-collapsed'));
 });
 
 test('an incomplete aggregated item renders a pending status, not "done" (regression)', () => {

@@ -1095,16 +1095,19 @@ function showAggDetail(g) {
   const placeholder = document.getElementById('aggDetailPlaceholder');
   const content = document.getElementById('aggDetailContent');
   const closeBtn = document.getElementById('aggDetailClose');
+  const splitPane = document.getElementById('aggregatedSplitPane');
   if (!g) {
     placeholder.style.display = '';
     content.style.display = 'none';
     content.innerHTML = '';
     closeBtn.style.display = 'none';
+    if (splitPane) splitPane.classList.add('agg-detail-collapsed');
     return;
   }
   placeholder.style.display = 'none';
   content.style.display = 'block';
   closeBtn.style.display = 'flex';
+  if (splitPane) splitPane.classList.remove('agg-detail-collapsed');
   content.innerHTML = buildAggDetailHTML(g);
 
   content.querySelectorAll('.agg-raw-toggle').forEach(el => {

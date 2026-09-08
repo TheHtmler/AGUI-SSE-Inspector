@@ -48,10 +48,10 @@ export function makeEl(id = '') {
 
 export const PANEL_ELEMENT_IDS = [
   'hookStatus', 'eventList', 'eventCount', 'connectionCount', 'detailPlaceholder',
-  'detailContent', 'aggregatedList', 'aggregatedListPane', 'aggDetailPlaceholder',
-  'aggDetailContent', 'aggDetailClose', 'aggResizer', 'eventListPane', 'connectionFilter',
-  'clearBtn', 'typeFilter', 'searchInput', 'historyToggle', 'preserveLog', 'importFile',
-  'importBtn', 'resizer',
+  'detailContent', 'aggregatedList', 'aggregatedListPane', 'aggregatedSplitPane',
+  'aggDetailPlaceholder', 'aggDetailContent', 'aggDetailClose', 'aggResizer',
+  'eventListPane', 'connectionFilter', 'clearBtn', 'typeFilter', 'searchInput',
+  'historyToggle', 'preserveLog', 'importFile', 'importBtn', 'resizer',
 ];
 
 // Loads panel.js and returns its internals plus the shim's observation points:
