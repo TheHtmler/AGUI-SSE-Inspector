@@ -72,6 +72,7 @@ test('pairs tool-call and tool-return by tool_call_id', () => {
 
   const call1 = tools.find((g) => g.id === 'call-1');
   assert.equal(call1.title, 'Tool Call: read_media_file');
+  assert.equal(call1.toolName, 'read_media_file');
   assert.deepEqual(call1.result, { path: '/workspace/shared/case1upload.jpg' }); // args string parsed
   assert.equal(call1.toolResult, 'result A');
   assert.equal(call1.toolOutcome, 'success');
@@ -117,6 +118,7 @@ test('tolerates orphan tool-returns as standalone groups', () => {
   const { groups } = AGUIHistory.convertMessageHistory(payload);
   assert.equal(groups.length, 1);
   assert.equal(groups[0].title, 'Tool Result (unmatched): mystery_tool');
+  assert.equal(groups[0].toolName, 'mystery_tool');
   assert.equal(groups[0].toolResult, 'orphan result');
   assert.equal(groups[0].result, null);
 });

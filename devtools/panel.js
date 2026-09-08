@@ -7,6 +7,7 @@ const state = {
   events: [],           // All captured SSE events
   connections: [],      // SSE connection URLs
   selectedEvent: null,  // Currently selected event index
+  selectedAggKey: null,  // Currently selected aggregated card ("type|id")
   activeTab: 'events',
   filterType: '',
   filterConnection: '',
@@ -106,6 +107,7 @@ function resetCapture(opts) {
   state.connections = [];
   state.histories = [];
   state.selectedEvent = null;
+  state.selectedAggKey = null;
   // The connections it pointed at are gone; leaving it set would filter the
   // new page's events out of both views.
   state.filterConnection = '';
@@ -445,6 +447,31 @@ function escapeHTML(s) {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+function formatTime(ts) {
+  return new Date(ts).toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+// Highlights the tool name inside a card title ("Tool Call: bash" ->
+// "Tool Call: " + <span>bash</span>) so it stands out from the fixed
+// "Tool Call:" / "Tool Result (unmatched):" prefix.
+function highlightToolName(title, toolName) {
+  if (!toolName) return escapeHTML(title);
+  const idx = title.lastIndexOf(toolName);
+  if (idx === -1) return escapeHTML(title);
+  const before = title.slice(0, idx);
+  const after = title.slice(idx + toolName.length);
+  return `${escapeHTML(before)}<span class="agg-tool-name">${escapeHTML(toolName)}</span>${escapeHTML(after)}`;
+}
+
+// A still-streaming card (no END/RESULT event yet) gets a pulsing dot
+// instead of a static icon, so "in progress" is visible at a glance and
+// doesn't read as finished/stalled.
+function renderStatusBadge(g) {
+  return g.completed
+    ? `<span class="agg-status-icon done">&#10003; done</span>`
+    : `<span class="agg-status-icon pending"><span class="agg-pulse-dot"></span>running</span>`;
+}
+
 // --- Event List Rendering ---
 function getFilteredEvents() {
   return state.events.filter(evt => {
@@ -466,7 +493,7 @@ function renderEventList() {
     const cat = getTypeCategory(evt.data.type);
     const selected = state.selectedEvent === evt.index ? ' selected' : '';
     const summary = getEventSummary(evt);
-    const time = new Date(evt.timestamp).toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const time = formatTime(evt.timestamp);
 
     return `<div class="event-item${selected}" data-index="${evt.index}">
       <span class="event-index">#${evt.index + 1}</span>
@@ -506,14 +533,16 @@ function selectEvent(index) {
 
 // --- Delta Aggregation Engine ---
 function computeAggregated() {
-  let groups = [];
+  const groups = [];
   const textMessages = {};   // messageId -> { start, deltas, end, events }
   const toolCalls = {};      // toolCallId -> { start, deltas, end, result, events }
   const reasoning = {};      // messageId -> { start, deltas, end, events }
   let stateSnapshot = null;
   const stateDeltas = [];
+  let stateFirstTs = null;    // earliest STATE_SNAPSHOT/STATE_DELTA timestamp, for ordering the card
   let activitySnapshots = {}; // messageId -> snapshot
   const activityDeltas = {};  // messageId -> [deltas]
+  const activityFirstTs = {}; // messageId -> earliest timestamp seen
   const customEvents = [];    // CUSTOM + structurally-matched extension events
 
   // Apply connection filter to avoid merging duplicates from multiple connections
@@ -631,17 +660,21 @@ function computeAggregated() {
       }
       case 'STATE_SNAPSHOT':
         stateSnapshot = d.snapshot;
+        if (stateFirstTs === null || evt.timestamp < stateFirstTs) stateFirstTs = evt.timestamp;
         break;
       case 'STATE_DELTA':
         stateDeltas.push(d.delta);
+        if (stateFirstTs === null || evt.timestamp < stateFirstTs) stateFirstTs = evt.timestamp;
         break;
       case 'ACTIVITY_SNAPSHOT':
         activitySnapshots[d.messageId] = { ...d };
         activityDeltas[d.messageId] = activityDeltas[d.messageId] || [];
+        if (activityFirstTs[d.messageId] === undefined || evt.timestamp < activityFirstTs[d.messageId]) activityFirstTs[d.messageId] = evt.timestamp;
         break;
       case 'ACTIVITY_DELTA':
         activityDeltas[d.messageId] = activityDeltas[d.messageId] || [];
         activityDeltas[d.messageId].push(d.patch);
+        if (activityFirstTs[d.messageId] === undefined || evt.timestamp < activityFirstTs[d.messageId]) activityFirstTs[d.messageId] = evt.timestamp;
         break;
       case 'CUSTOM':
         customEvents.push(evt);
@@ -674,6 +707,7 @@ function computeAggregated() {
       deltaCount: msg.deltas.length,
       completed,
       events: msg.events,
+      timestamp: msg.events[0].timestamp,
     });
   }
 
@@ -731,9 +765,11 @@ function computeAggregated() {
       }
     }
     const completed = !!tc.end;
+    const toolName = tc.start.toolCallName || '?';
     groups.push({
       type: 'tool',
-      title: `Tool Call: ${tc.start.toolCallName || '?'}`,
+      title: `Tool Call: ${toolName}`,
+      toolName,
       id: originalId(id),
       result: argsParsed,
       resultType: typeof argsParsed === 'object' ? 'json' : 'text',
@@ -741,6 +777,7 @@ function computeAggregated() {
       deltaCount: tc.deltas.length,
       completed,
       events: tc.events,
+      timestamp: tc.events[0].timestamp,
     });
   }
 
@@ -757,6 +794,7 @@ function computeAggregated() {
       deltaCount: r.deltas.length,
       completed,
       events: r.events,
+      timestamp: r.events[0].timestamp,
     });
   }
 
@@ -790,6 +828,10 @@ function computeAggregated() {
       deltaCount: stateDeltas.length,
       completed: true,
       events: [],
+      // 0 when the state came only from a history baseline (no live
+      // STATE_SNAPSHOT/STATE_DELTA event) — sorts first and hides the time
+      // badge, since there's no real "occurred at" moment to show.
+      timestamp: stateFirstTs !== null ? stateFirstTs : 0,
     });
   }
 
@@ -809,6 +851,7 @@ function computeAggregated() {
       deltaCount: deltas.length,
       completed: true,
       events: [],
+      timestamp: activityFirstTs[id] !== undefined ? activityFirstTs[id] : 0,
     });
   }
 
@@ -827,52 +870,56 @@ function computeAggregated() {
       deltaCount: 0,
       completed: true,
       events: [evt],
+      timestamp: evt.timestamp,
     });
   }
 
   // --- History merge ---
-  // History groups (complete messages) come first, sorted by their real
-  // timestamps; live groups follow. A live group with the same type+id
-  // (toolCallId / messageId) folds into its history group instead of
-  // duplicating. Which histories participate depends on the connection
-  // filter (see includedHistories above): all of them when unfiltered, the
-  // selected entry alone for history connections, or just the same-session
-  // histories for a stream connection.
+  // A live group with the same type+id (toolCallId / messageId) folds into
+  // its history group instead of duplicating. Which histories participate
+  // depends on the connection filter (see includedHistories above): all of
+  // them when unfiltered, the selected entry alone for history connections,
+  // or just the same-session histories for a stream connection.
   const historyGroups = [];
   for (const h of includedHistories) {
     for (const g of h.groups) historyGroups.push(g);
   }
-  historyGroups.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
 
-  if (historyGroups.length > 0) {
-    const liveIndexByKey = new Map();
-    groups.forEach((g, i) => liveIndexByKey.set(g.type + '|' + g.id, i));
-    const consumed = new Set();
-    const mergedHistory = [];
-    for (const hg of historyGroups) {
-      const li = liveIndexByKey.get(hg.type + '|' + hg.id);
-      if (li === undefined) {
-        mergedHistory.push(hg);
-        continue;
-      }
-      const live = groups[li];
-      // Fold into a COPY — computeAggregated re-runs on every render, so
-      // mutating the persisted state.histories entries would re-concat the
-      // same live events on every pass.
-      mergedHistory.push({
-        ...hg,
-        events: hg.events.concat(live.events),
-        result: live.result || hg.result,
-        toolResult: live.toolResult !== null && live.toolResult !== undefined ? live.toolResult : hg.toolResult,
-        deltaCount: hg.deltaCount + live.deltaCount,
-        mergedWithLive: true,
-      });
-      consumed.add(li);
+  const liveIndexByKey = new Map();
+  groups.forEach((g, i) => liveIndexByKey.set(g.type + '|' + g.id, i));
+  const consumed = new Set();
+  const merged = [];
+  for (const hg of historyGroups) {
+    const li = liveIndexByKey.get(hg.type + '|' + hg.id);
+    if (li === undefined) {
+      merged.push(hg);
+      continue;
     }
-    groups = mergedHistory.concat(groups.filter((_, i) => !consumed.has(i)));
+    const live = groups[li];
+    // Fold into a COPY — computeAggregated re-runs on every render, so
+    // mutating the persisted state.histories entries would re-concat the
+    // same live events on every pass.
+    merged.push({
+      ...hg,
+      events: hg.events.concat(live.events),
+      result: live.result || hg.result,
+      toolResult: live.toolResult !== null && live.toolResult !== undefined ? live.toolResult : hg.toolResult,
+      deltaCount: hg.deltaCount + live.deltaCount,
+      mergedWithLive: true,
+    });
+    consumed.add(li);
   }
+  merged.push(...groups.filter((_, i) => !consumed.has(i)));
 
-  return groups;
+  // Every group now carries a real `timestamp` (its first constituent
+  // event's time, or the history part's time). Sort once, across history
+  // and live groups together, so interleaved text/tool/reasoning/custom
+  // cards render in the order they actually happened instead of being
+  // bucketed by type. Array#sort is stable, so exact ties keep their
+  // insertion order.
+  merged.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+
+  return merged;
 }
 
 // --- JSON Patch (RFC 6902) minimal implementation ---
@@ -966,120 +1013,174 @@ function renderMarkdown(text) {
 }
 
 // --- Aggregated Rendering ---
+// The list (left) shows one compact row per card; clicking a row shows its
+// full data structure in the detail pane (right) — like the Events tab.
+// Keeping detail rendering out of the list means a live event batch that
+// rebuilds the list can never blow away an open detail view.
+function aggCardKey(g) {
+  return g.type + '|' + g.id;
+}
+
+function buildAggDetailHTML(g) {
+  const cat = getTypeCategory(
+    g.type === 'text' ? 'TEXT_MESSAGE_START' :
+    g.type === 'tool' ? 'TOOL_CALL_START' :
+    g.type === 'reasoning' ? 'REASONING_MESSAGE_START' :
+    g.type === 'state' ? 'STATE_SNAPSHOT' : 'RAW'
+  );
+  const roleLabel = g.role ? ` (${g.role})` : '';
+
+  // Render result based on type
+  let resultHTML;
+  if (g.type === 'text' || g.type === 'reasoning') {
+    // Text/reasoning: use markdown renderer
+    resultHTML = `<div class="agg-result-text md-content">${renderMarkdown(g.result || '')}</div>`;
+  } else {
+    // Tool/state/other: always use JSON tree
+    // renderJSON auto-detects JSON strings and expands them
+    resultHTML = `<div class="json-tree">${renderJSON(g.result)}</div>`;
+  }
+
+  let toolResultHTML = '';
+  if (g.toolResult !== null && g.toolResult !== undefined) {
+    const parsed = typeof g.toolResult === 'string' ? (() => { try { return JSON.parse(g.toolResult); } catch { return g.toolResult; } })() : g.toolResult;
+    toolResultHTML = `
+      <div class="agg-section">
+        <div class="agg-section-title">Tool Result:</div>
+        ${typeof parsed === 'object' ? `<div class="json-tree">${renderJSON(parsed)}</div>` : `<div class="agg-result-text md-content">${renderMarkdown(String(parsed))}</div>`}
+      </div>`;
+  }
+
+  // View Raw: full data structure
+  const rawData = { type: g.type, title: g.title, id: g.id };
+  if (g.role) rawData.role = g.role;
+  rawData.completed = g.completed;
+  rawData.deltaCount = g.deltaCount;
+  rawData.result = g.result;
+  if (g.toolResult !== null && g.toolResult !== undefined) rawData.toolResult = g.toolResult;
+  const rawId = 'raw' + Math.random().toString(36).slice(2, 8);
+  const rawHTML = `
+    <div class="agg-section">
+      <div class="agg-raw-toggle" data-raw-target="${rawId}">&#123;&#125; View Raw</div>
+      <div class="agg-raw-json hidden" id="${rawId}"><div class="json-tree">${renderJSON(rawData)}</div></div>
+    </div>`;
+
+  const deltaListHTML = g.events.length > 0 ? `
+    <div class="agg-section">
+      <div class="agg-section-title">Raw Events (${g.events.length}):</div>
+      <div class="agg-delta-list">
+        ${g.events.map(e => `<div class="agg-delta-item">#${e.index + 1} ${e.data.type}${e.data.delta ? ': ' + escapeHTML(truncate(typeof e.data.delta === 'string' ? e.data.delta : JSON.stringify(e.data.delta), 60)) : ''}</div>`).join('')}
+      </div>
+    </div>` : '';
+
+  return `
+    <div class="agg-detail-header">
+      <span class="event-type-badge type-${cat}">${g.type.toUpperCase()}</span>
+      ${g.source === 'history' ? `<span class="agg-history-badge">${g.mergedWithLive ? 'HISTORY+LIVE' : 'HISTORY'}</span>` : ''}
+      <span>${highlightToolName(g.title, g.toolName)}${roleLabel}</span>
+    </div>
+    <div class="agg-detail-meta">
+      id:${shorten(g.id)}${g.timestamp ? ` &middot; ${formatTime(g.timestamp)}` : ''} &middot; ${renderStatusBadge(g)} ${g.deltaCount} deltas
+    </div>
+    <div class="agg-section">
+      <div class="agg-section-title">Aggregated Result:</div>
+      ${resultHTML}
+    </div>
+    ${toolResultHTML}
+    ${rawHTML}
+    ${deltaListHTML}`;
+}
+
+function showAggDetail(g) {
+  const placeholder = document.getElementById('aggDetailPlaceholder');
+  const content = document.getElementById('aggDetailContent');
+  const closeBtn = document.getElementById('aggDetailClose');
+  if (!g) {
+    placeholder.style.display = '';
+    content.style.display = 'none';
+    content.innerHTML = '';
+    closeBtn.style.display = 'none';
+    return;
+  }
+  placeholder.style.display = 'none';
+  content.style.display = 'block';
+  closeBtn.style.display = 'flex';
+  content.innerHTML = buildAggDetailHTML(g);
+
+  content.querySelectorAll('.agg-raw-toggle').forEach(el => {
+    el.addEventListener('click', () => {
+      const target = document.getElementById(el.getAttribute('data-raw-target'));
+      if (target) target.classList.toggle('hidden');
+    });
+  });
+}
+
+function closeAggDetail() {
+  state.selectedAggKey = null;
+  document.getElementById('aggregatedList').querySelectorAll('.agg-card').forEach(el => {
+    el.classList.remove('selected');
+  });
+  showAggDetail(null);
+}
+
+function selectAggregatedItem(key, groups) {
+  // Clicking the already-open card again closes it, same as the ✕ button.
+  if (state.selectedAggKey === key) {
+    closeAggDetail();
+    return;
+  }
+  state.selectedAggKey = key;
+  document.getElementById('aggregatedList').querySelectorAll('.agg-card').forEach(el => {
+    el.classList.toggle('selected', el.dataset.cardKey === key);
+  });
+  showAggDetail(groups.find(g => aggCardKey(g) === key) || null);
+}
+
 function renderAggregated() {
   const container = document.getElementById('aggregatedList');
   const groups = computeAggregated();
 
-  // The rebuild below wipes DOM state — remember which cards are expanded
-  // (by stable key, not position) so live event batches don't collapse what
-  // the user opened.
-  const expandedKeys = new Set();
-  container.querySelectorAll('.agg-card.expanded').forEach(el => {
-    if (el.dataset.cardKey) expandedKeys.add(el.dataset.cardKey);
-  });
-
   if (groups.length === 0) {
     container.innerHTML = '<div class="detail-placeholder">No aggregated data yet</div>';
+    state.selectedAggKey = null;
+    showAggDetail(null);
     return;
   }
 
-  container.innerHTML = groups.map((g, i) => {
+  container.innerHTML = groups.map((g) => {
+    const key = aggCardKey(g);
     const cat = getTypeCategory(
       g.type === 'text' ? 'TEXT_MESSAGE_START' :
       g.type === 'tool' ? 'TOOL_CALL_START' :
       g.type === 'reasoning' ? 'REASONING_MESSAGE_START' :
       g.type === 'state' ? 'STATE_SNAPSHOT' : 'RAW'
     );
-    const statusIcon = g.completed ? '&#10003;' : '&#8987;';
     const roleLabel = g.role ? ` (${g.role})` : '';
+    const selected = state.selectedAggKey === key ? ' selected' : '';
 
-    // Render result based on type
-    let resultHTML;
-    if (g.type === 'text' || g.type === 'reasoning') {
-      // Text/reasoning: use markdown renderer
-      resultHTML = `<div class="agg-result-text md-content">${renderMarkdown(g.result || '')}</div>`;
-    } else {
-      // Tool/state/other: always use JSON tree
-      // renderJSON auto-detects JSON strings and expands them
-      resultHTML = `<div class="json-tree">${renderJSON(g.result)}</div>`;
-    }
-
-    let toolResultHTML = '';
-    if (g.toolResult !== null && g.toolResult !== undefined) {
-      const parsed = typeof g.toolResult === 'string' ? (() => { try { return JSON.parse(g.toolResult); } catch { return g.toolResult; } })() : g.toolResult;
-      toolResultHTML = `
-        <div class="agg-section">
-          <div class="agg-section-title">Tool Result:</div>
-          ${typeof parsed === 'object' ? `<div class="json-tree">${renderJSON(parsed)}</div>` : `<div class="agg-result-text md-content">${renderMarkdown(String(parsed))}</div>`}
-        </div>`;
-    }
-
-    // View Raw: full data structure
-    const rawData = { type: g.type, title: g.title, id: g.id };
-    if (g.role) rawData.role = g.role;
-    rawData.completed = g.completed;
-    rawData.deltaCount = g.deltaCount;
-    rawData.result = g.result;
-    if (g.toolResult !== null && g.toolResult !== undefined) rawData.toolResult = g.toolResult;
-    const rawId = 'raw' + Math.random().toString(36).slice(2, 8);
-    const rawHTML = `
-      <div class="agg-section">
-        <div class="agg-raw-toggle" data-raw-target="${rawId}">&#123;&#125; View Raw</div>
-        <div class="agg-raw-json hidden" id="${rawId}"><div class="json-tree">${renderJSON(rawData)}</div></div>
-      </div>`;
-
-    const deltaListHTML = g.events.length > 0 ? `
-      <div class="agg-section">
-        <div class="agg-section-title">Raw Events (${g.events.length}):</div>
-        <div class="agg-delta-list">
-          ${g.events.map(e => `<div class="agg-delta-item">#${e.index + 1} ${e.data.type}${e.data.delta ? ': ' + escapeHTML(truncate(typeof e.data.delta === 'string' ? e.data.delta : JSON.stringify(e.data.delta), 60)) : ''}</div>`).join('')}
-        </div>
-      </div>` : '';
-
-    return `<div class="agg-card" data-idx="${i}" data-card-key="${escapeHTML(g.type + '|' + g.id)}">
-      <div class="agg-card-header">
-        <div class="agg-card-title">
-          <span class="agg-card-toggle"></span>
-          <span class="event-type-badge type-${cat}">${g.type.toUpperCase()}</span>
-          ${g.source === 'history' ? `<span class="agg-history-badge">${g.mergedWithLive ? 'HISTORY+LIVE' : 'HISTORY'}</span>` : ''}
-          <span>${escapeHTML(g.title)}${roleLabel}</span>
-          <span style="color:#666">id:${shorten(g.id)}</span>
-        </div>
-        <div class="agg-card-meta">
-          ${statusIcon} ${g.deltaCount} deltas
-        </div>
+    return `<div class="agg-card${selected}" data-card-key="${escapeHTML(key)}">
+      <div class="agg-card-title">
+        <span class="event-type-badge type-${cat}">${g.type.toUpperCase()}</span>
+        ${g.source === 'history' ? `<span class="agg-history-badge">${g.mergedWithLive ? 'HISTORY+LIVE' : 'HISTORY'}</span>` : ''}
+        <span class="agg-card-title-text">${highlightToolName(g.title, g.toolName)}${roleLabel}</span>
       </div>
-      <div class="agg-card-body">
-        <div class="agg-section">
-          <div class="agg-section-title">Aggregated Result:</div>
-          ${resultHTML}
-        </div>
-        ${toolResultHTML}
-        ${rawHTML}
-        ${deltaListHTML}
+      <div class="agg-card-meta">
+        <span>id:${shorten(g.id)}</span>
+        ${g.timestamp ? `<span class="agg-card-time">${formatTime(g.timestamp)}</span>` : ''}
+        ${renderStatusBadge(g)} ${g.deltaCount} deltas
       </div>
     </div>`;
   }).join('');
 
-  // Restore the expansion state captured before the rebuild.
   container.querySelectorAll('.agg-card').forEach(el => {
-    if (expandedKeys.has(el.dataset.cardKey)) el.classList.add('expanded');
+    el.addEventListener('click', () => selectAggregatedItem(el.dataset.cardKey, groups));
   });
 
-  // Toggle handlers
-  container.querySelectorAll('.agg-card-header').forEach(el => {
-    el.addEventListener('click', () => {
-      el.parentElement.classList.toggle('expanded');
-    });
-  });
-
-  // View Raw toggle handlers
-  container.querySelectorAll('.agg-raw-toggle').forEach(el => {
-    el.addEventListener('click', () => {
-      const target = document.getElementById(el.getAttribute('data-raw-target'));
-      if (target) target.classList.toggle('hidden');
-    });
-  });
+  // Keep the detail pane in sync with a still-streaming selected item
+  // instead of dropping the selection on every live re-render.
+  if (state.selectedAggKey) {
+    showAggDetail(groups.find(g => aggCardKey(g) === state.selectedAggKey) || null);
+  }
 }
 
 // --- Connection Filter ---
@@ -1108,9 +1209,13 @@ function applyHistoryToggle() {
 }
 
 // --- Resizer ---
-function setupResizer() {
-  const resizer = document.getElementById('resizer');
-  const leftPane = document.querySelector('.event-list-pane');
+// Both tabs use the same split-pane markup with distinct ids (the Events
+// and Aggregated list panes share a CSS class, so a class-based lookup
+// here would always resize the first one).
+function setupResizer(resizerId, paneId) {
+  const resizer = document.getElementById(resizerId);
+  const leftPane = document.getElementById(paneId);
+  if (!resizer || !leftPane) return;
   let startX, startWidth;
 
   resizer.addEventListener('mousedown', (e) => {
@@ -1153,6 +1258,8 @@ function setupEventHandlers() {
   document.getElementById('clearBtn').addEventListener('click', () => {
     resetCapture({ drainPageQueue: true });
   });
+
+  document.getElementById('aggDetailClose').addEventListener('click', closeAggDetail);
 
   document.getElementById('typeFilter').addEventListener('change', (e) => {
     state.filterType = e.target.value;
@@ -1213,7 +1320,8 @@ function setupEventHandlers() {
 // --- Init ---
 function init() {
   setupTabs();
-  setupResizer();
+  setupResizer('resizer', 'eventListPane');
+  setupResizer('aggResizer', 'aggregatedListPane');
   setupEventHandlers();
   setupNavigationListener();
   setupNetworkListener();

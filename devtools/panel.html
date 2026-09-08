@@ -68,7 +68,7 @@
     <!-- Events Tab -->
     <div class="tab-content active" data-tab="events">
       <div class="split-pane">
-        <div class="event-list-pane">
+        <div class="event-list-pane" id="eventListPane">
           <div class="event-list" id="eventList"></div>
         </div>
         <div class="resizer" id="resizer"></div>
@@ -81,8 +81,18 @@
 
     <!-- Aggregated Tab -->
     <div class="tab-content" data-tab="aggregated">
-      <div class="aggregated-list" id="aggregatedList">
-        <div class="detail-placeholder">No aggregated data yet</div>
+      <div class="split-pane">
+        <div class="event-list-pane" id="aggregatedListPane">
+          <div class="aggregated-list" id="aggregatedList">
+            <div class="detail-placeholder">No aggregated data yet</div>
+          </div>
+        </div>
+        <div class="resizer" id="aggResizer"></div>
+        <div class="detail-pane">
+          <div class="detail-placeholder" id="aggDetailPlaceholder">Select an item to view details</div>
+          <button class="agg-detail-close" id="aggDetailClose" title="Close">&times;</button>
+          <div class="detail-content" id="aggDetailContent"></div>
+        </div>
       </div>
     </div>
   </div>

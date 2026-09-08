@@ -139,6 +139,38 @@ select:focus, input[type="text"]:focus {
   flex: 1;
   overflow: auto;
   padding: 8px;
+  position: relative;
+}
+
+.agg-detail-close {
+  display: none;
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  width: 22px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  background: #2d2d2d;
+  border: 1px solid #3c3c3c;
+  border-radius: 3px;
+  color: #ccc;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  z-index: 1;
+}
+
+.agg-detail-close:hover {
+  background: #383838;
+  border-color: #569cd6;
+  color: #fff;
+}
+
+/* Reserve room so the floating close button never sits on top of the
+   header title or wide JSON content. */
+#aggDetailContent {
+  padding-right: 28px;
 }
 
 /* Event List */
@@ -283,60 +315,97 @@ select:focus, input[type="text"]:focus {
 }
 
 .agg-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   background: #252526;
   border: 1px solid #3c3c3c;
   border-radius: 4px;
-  margin-bottom: 8px;
+  margin-bottom: 4px;
+  padding: 6px 10px;
+  cursor: pointer;
   overflow: hidden;
 }
 
-.agg-card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 10px;
-  cursor: pointer;
-  gap: 8px;
+.agg-card:hover {
+  background: #2a2d2e;
 }
 
-.agg-card-header:hover {
-  background: #2a2d2e;
+.agg-card.selected {
+  background: #094771;
+  border-color: #094771;
 }
 
 .agg-card-title {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 1;
+  min-width: 0;
 }
 
+.agg-card-title-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Second row: id/time/status/deltas — narrow panes wrap this onto its own
+   line(s) instead of squeezing into (and breaking) the title row. */
 .agg-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   color: #666;
   font-size: 10px;
 }
 
-.agg-card-body {
-  display: none;
-  border-top: 1px solid #3c3c3c;
-  padding: 8px 10px;
-  max-height: 400px;
-  overflow: auto;
+.agg-card-time {
+  color: #555;
 }
 
-.agg-card.expanded .agg-card-body {
-  display: block;
+.agg-status-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
-.agg-card-toggle::before {
-  content: '\25B6';
+.agg-status-icon.done {
+  color: #4ec94e;
+}
+
+.agg-status-icon.pending {
+  color: #e89c4e;
+}
+
+.agg-pulse-dot {
   display: inline-block;
-  width: 12px;
-  font-size: 9px;
-  color: #888;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #e89c4e;
+  box-shadow: 0 0 4px #e89c4e;
+  animation: hook-pulse 1s ease-in-out infinite;
 }
 
-.agg-card.expanded .agg-card-toggle::before {
-  content: '\25BC';
+.agg-detail-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.agg-detail-meta {
+  color: #666;
+  font-size: 11px;
+  margin-bottom: 8px;
+}
+
+.agg-tool-name {
+  color: #e89c4e;
+  font-weight: bold;
 }
 
 .agg-section {

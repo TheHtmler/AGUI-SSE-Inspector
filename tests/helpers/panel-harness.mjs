@@ -48,8 +48,10 @@ export function makeEl(id = '') {
 
 export const PANEL_ELEMENT_IDS = [
   'hookStatus', 'eventList', 'eventCount', 'connectionCount', 'detailPlaceholder',
-  'detailContent', 'aggregatedList', 'connectionFilter', 'clearBtn', 'typeFilter',
-  'searchInput', 'historyToggle', 'preserveLog', 'importFile', 'importBtn', 'resizer',
+  'detailContent', 'aggregatedList', 'aggregatedListPane', 'aggDetailPlaceholder',
+  'aggDetailContent', 'aggDetailClose', 'aggResizer', 'eventListPane', 'connectionFilter',
+  'clearBtn', 'typeFilter', 'searchInput', 'historyToggle', 'preserveLog', 'importFile',
+  'importBtn', 'resizer',
 ];
 
 // Loads panel.js and returns its internals plus the shim's observation points:
@@ -87,7 +89,8 @@ export function loadPanel() {
   const internals = new Function(src + `
     return { state, computeAggregated, ingestHistory, getFilteredEvents,
              resetCapture, handleNavigated, applyHistoryToggle,
-             renderEventList, renderAggregated, updateConnectionFilter };
+             renderEventList, renderAggregated, updateConnectionFilter,
+             aggCardKey, selectAggregatedItem, showAggDetail, closeAggDetail };
   `)();
 
   return { ...internals, elements, evalCalls, navListeners, timers };

@@ -119,9 +119,11 @@
         });
       } else if (p.part_kind === 'tool-call') {
         var argsResult = parseArgs(p.args);
+        var toolName = p.tool_name || '?';
         var toolGroup = {
           type: 'tool',
-          title: 'Tool Call: ' + (p.tool_name || '?'),
+          title: 'Tool Call: ' + toolName,
+          toolName: toolName,
           id: p.tool_call_id || ('hist-tool-' + (toolSeq++)),
           result: argsResult,
           resultType: (argsResult && typeof argsResult === 'object') ? 'json' : 'text',
@@ -146,6 +148,7 @@
           groups.push({
             type: 'tool',
             title: 'Tool Result (unmatched): ' + (p.tool_name || '?'),
+            toolName: p.tool_name || '?',
             id: p.tool_call_id || ('hist-return-' + (returnSeq++)),
             result: null,
             resultType: 'json',

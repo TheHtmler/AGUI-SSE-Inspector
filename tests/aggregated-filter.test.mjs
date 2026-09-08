@@ -150,3 +150,118 @@ test('CUSTOM and vendor-specific extension events produce custom cards', () => {
   assert.equal(cards[1].title, 'Custom: VENDOR_SPECIFIC_TYPE');
   assert.deepEqual(cards[1].result, customs[1]);
 });
+
+test('interleaved text/tool cards render in chronological order, not bucketed by type (regression)', () => {
+  const CONN_D = 'POST http://localhost:8000/agent?thread=D';
+  const { state } = panel;
+  // Real event order: text m1 starts, tool t1 runs entirely inside m1's
+  // lifetime, then text m2 starts after t1 finishes.
+  const seq = [
+    { data: { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }, ts: 100 },
+    { data: { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'hi' }, ts: 110 },
+    { data: { type: 'TEXT_MESSAGE_END', messageId: 'm1' }, ts: 120 },
+    { data: { type: 'TOOL_CALL_START', toolCallId: 't1', toolCallName: 'search' }, ts: 200 },
+    { data: { type: 'TOOL_CALL_ARGS', toolCallId: 't1', delta: '{}' }, ts: 210 },
+    { data: { type: 'TOOL_CALL_END', toolCallId: 't1' }, ts: 220 },
+    { data: { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }, ts: 300 },
+    { data: { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'bye' }, ts: 310 },
+    { data: { type: 'TEXT_MESSAGE_END', messageId: 'm2' }, ts: 320 },
+  ];
+  for (const { data, ts } of seq) {
+    state.events.push({ index: state.events.length, data, connection: CONN_D, timestamp: ts });
+  }
+  panel.state.filterConnection = CONN_D;
+  const groups = panel.computeAggregated();
+  const order = groups.map((g) => `${g.type}:${g.id}`);
+  // Bucketed-by-type would produce ['text:m1', 'text:m2', 'tool:t1'] — wrong.
+  assert.deepEqual(order, ['text:m1', 'tool:t1', 'text:m2']);
+  // Each card carries the timestamp of its first constituent event.
+  assert.deepEqual(groups.map((g) => g.timestamp), [100, 200, 300]);
+});
+
+test('selecting an aggregated item shows its detail and survives a live re-render (regression)', () => {
+  panel.state.filterConnection = CONN_A;
+  const groups = panel.computeAggregated();
+  const target = groups.find((g) => g.type === 'text' && g.id === 'mA');
+  assert.ok(target, 'expected the live text card for connection A');
+
+  panel.selectAggregatedItem(panel.aggCardKey(target), groups);
+  assert.equal(panel.state.selectedAggKey, 'text|mA');
+  assert.equal(panel.elements.aggDetailContent.style.display, 'block');
+  assert.equal(panel.elements.aggDetailPlaceholder.style.display, 'none');
+  assert.ok(panel.elements.aggDetailContent.innerHTML.includes('live text A'));
+
+  // A new live event arrives and the list re-renders — the open detail
+  // pane must not be dropped or blanked out by the rebuild.
+  panel.state.events.push({
+    index: panel.state.events.length,
+    data: { type: 'RUN_FINISHED', threadId: 'conv-A' },
+    connection: CONN_A,
+    timestamp: 9999,
+  });
+  panel.renderAggregated();
+  assert.equal(panel.state.selectedAggKey, 'text|mA');
+  assert.equal(panel.elements.aggDetailContent.style.display, 'block');
+  assert.ok(panel.elements.aggDetailContent.innerHTML.includes('live text A'));
+});
+
+test('the detail pane can be closed, via the close button or by re-clicking the open card', () => {
+  panel.state.filterConnection = CONN_A;
+  const groups = panel.computeAggregated();
+  const target = groups.find((g) => g.type === 'text' && g.id === 'mA');
+
+  panel.selectAggregatedItem(panel.aggCardKey(target), groups);
+  assert.equal(panel.state.selectedAggKey, 'text|mA');
+  assert.equal(panel.elements.aggDetailClose.style.display, 'flex');
+
+  // The close (✕) button clears the selection and hides the pane.
+  panel.closeAggDetail();
+  assert.equal(panel.state.selectedAggKey, null);
+  assert.equal(panel.elements.aggDetailContent.style.display, 'none');
+  assert.equal(panel.elements.aggDetailContent.innerHTML, '');
+  assert.equal(panel.elements.aggDetailPlaceholder.style.display, '');
+  assert.equal(panel.elements.aggDetailClose.style.display, 'none');
+
+  // Re-selecting then clicking the same card again is an equivalent close.
+  panel.selectAggregatedItem(panel.aggCardKey(target), groups);
+  assert.equal(panel.state.selectedAggKey, 'text|mA');
+  panel.selectAggregatedItem(panel.aggCardKey(target), groups);
+  assert.equal(panel.state.selectedAggKey, null);
+  assert.equal(panel.elements.aggDetailContent.style.display, 'none');
+
+  // Staying closed across a live re-render — it must not silently reopen.
+  panel.renderAggregated();
+  assert.equal(panel.state.selectedAggKey, null);
+  assert.equal(panel.elements.aggDetailContent.style.display, 'none');
+});
+
+test('an incomplete aggregated item renders a pending status, not "done" (regression)', () => {
+  const CONN_E = 'POST http://localhost:8000/agent?thread=E';
+  const { state } = panel;
+  state.events.push(
+    { index: state.events.length, data: { type: 'TOOL_CALL_START', toolCallId: 'tE', toolCallName: 'search' }, connection: CONN_E, timestamp: 5000 },
+  );
+  panel.state.filterConnection = CONN_E;
+  const groups = panel.computeAggregated();
+  const tool = groups.find((g) => g.type === 'tool' && g.id === 'tE');
+  assert.equal(tool.completed, false);
+
+  panel.selectAggregatedItem(panel.aggCardKey(tool), groups);
+  assert.ok(panel.elements.aggDetailContent.innerHTML.includes('agg-status-icon pending'));
+  assert.ok(!panel.elements.aggDetailContent.innerHTML.includes('agg-status-icon done'));
+});
+
+test('the tool name is highlighted separately from the "Tool Call:" prefix (regression)', () => {
+  const CONN_F = 'POST http://localhost:8000/agent?thread=F';
+  const { state } = panel;
+  state.events.push(
+    { index: state.events.length, data: { type: 'TOOL_CALL_START', toolCallId: 'tF', toolCallName: 'run_shell' }, connection: CONN_F, timestamp: 6000 },
+  );
+  panel.state.filterConnection = CONN_F;
+  const groups = panel.computeAggregated();
+  const liveTool = groups.find((g) => g.type === 'tool' && g.id === 'tF');
+  assert.equal(liveTool.toolName, 'run_shell');
+
+  panel.selectAggregatedItem(panel.aggCardKey(liveTool), groups);
+  assert.ok(panel.elements.aggDetailContent.innerHTML.includes('Tool Call: <span class="agg-tool-name">run_shell</span>'));
+});
