@@ -1,13 +1,13 @@
 {
   "id": 16461,
-  "agent_name": "creative-agent",
-  "session_name": "夏季连衣裙东南亚素材策略",
+  "agent_name": "generic-agent",
+  "session_name": "示例会话",
   "message_history": [
     {
       "kind": "request",
       "parts": [
         {
-          "content": [{ "text": "夏季连衣裙东南亚素材策略", "type": "text" }],
+          "content": [{ "text": "示例问题", "type": "text" }],
           "part_kind": "user-prompt",
           "timestamp": "2026-08-07T08:14:01.917210Z"
         }
@@ -20,26 +20,26 @@
     {
       "kind": "response",
       "parts": [
-        { "id": null, "content": "正在梳理商品信息...", "part_kind": "text" },
+        { "id": null, "content": "正在处理示例请求...", "part_kind": "text" },
         {
           "id": null,
-          "args": "{\"path\": \"/workspace/shared/case1upload.jpg\"}",
+          "args": "{\"resource\": \"example.dat\"}",
           "part_kind": "tool-call",
           "timestamp": "2026-08-07T08:14:14.026000Z",
-          "tool_name": "read_media_file",
+          "tool_name": "generic_tool_a",
           "tool_call_id": "call-1"
         },
         {
           "id": null,
-          "args": { "spec": "{}", "type": "form", "title": "请选择创意路径" },
+          "args": { "type": "form", "title": "请选择示例选项" },
           "part_kind": "tool-call",
           "timestamp": "2026-08-07T08:14:15.000000Z",
-          "tool_name": "ask_user",
+          "tool_name": "generic_tool_b",
           "tool_call_id": "call-2",
           "metadata": [
             {
               "type": "STATE_SNAPSHOT",
-              "snapshot": { "artifact_seq": 0, "approvals_acked": [] },
+              "snapshot": { "step": 0, "acknowledged": [] },
               "raw_event": null,
               "timestamp": 1786090501845
             }
@@ -61,7 +61,7 @@
           "outcome": "success",
           "part_kind": "tool-return",
           "timestamp": "2026-08-07T08:14:21.284989Z",
-          "tool_name": "read_media_file",
+          "tool_name": "generic_tool_a",
           "tool_call_id": "call-1"
         },
         {
@@ -69,7 +69,7 @@
           "outcome": "success",
           "part_kind": "tool-return",
           "timestamp": "2026-08-07T08:14:17.893478Z",
-          "tool_name": "ask_user",
+          "tool_name": "generic_tool_b",
           "tool_call_id": "call-2"
         }
       ],
@@ -83,12 +83,12 @@
       "parts": [
         {
           "id": null,
-          "content": "4 张创意卡片已全部生成并提交。\n\n<task_finished />",
+          "content": "示例任务已完成。",
           "part_kind": "text",
           "metadata": [
             {
               "type": "STATE_SNAPSHOT",
-              "snapshot": { "artifact_seq": 3, "approvals_acked": ["call-2"] },
+              "snapshot": { "step": 3, "acknowledged": ["call-2"] },
               "raw_event": null,
               "timestamp": 1786091159174
             }

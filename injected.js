@@ -65,8 +65,8 @@
     return !!e && typeof e === 'object' && typeof e.type === 'string' && e.type.length > 0;
   }
 
-  // Returns 'message-history' | 'event-list' | null.
-  // Keep in sync with the panel-side copy in devtools/history.js.
+  // 返回 'message-history' | 'event-list' | null。
+  // 与 devtools/history.js 中面板侧的结构检测保持同步。
   function detectHistoryPayload(json) {
     if (!json || typeof json !== 'object') return null;
 
@@ -74,20 +74,26 @@
       if (json.length === 0) return null;
       var evSample = json.slice(0, 5);
       var allEvents = evSample.every(isEventLike);
-      return allEvents ? 'event-list' : null;
+      if (allEvents) return 'event-list';
     }
 
-    if (Array.isArray(json.message_history) && json.message_history.length > 0) {
-      var msgSample = json.message_history.slice(0, 5);
+    var candidates = [];
+    var arrays = Array.isArray(json)
+      ? [json]
+      : Object.keys(json).map(function (key) { return json[key]; });
+    for (var i = 0; i < arrays.length; i++) {
+      var value = arrays[i];
+      if (!Array.isArray(value) || value.length === 0) continue;
+      var msgSample = value.slice(0, 5);
       var allMessages = msgSample.every(function (m) {
         return m && typeof m === 'object' &&
           (m.kind === 'request' || m.kind === 'response') &&
           Array.isArray(m.parts);
       });
-      return allMessages ? 'message-history' : null;
+      if (allMessages) candidates.push(value);
     }
 
-    return null;
+    return candidates.length === 1 ? 'message-history' : null;
   }
 
   var MAX_HISTORY_BYTES = 5 * 1024 * 1024;

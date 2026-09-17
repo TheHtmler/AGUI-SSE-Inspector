@@ -289,8 +289,25 @@ function setupNetworkListener() {
 // msg: { connId, url, method, format, payload, timestamp } — from the page
 // hook (Task 4) or the Import button (Task 7).
 function ingestHistory(msg) {
+  let existingHistory = null;
+  let mergedPayload = msg.payload;
+  let incomingConverted = null;
+
+  if (msg.format === 'message-history') {
+    incomingConverted = AGUIHistory.convertMessageHistory(msg.payload);
+    existingHistory = state.histories.find(h =>
+      incomingConverted.conversationId
+        ? h.conversationId === incomingConverted.conversationId
+        : h.connId === msg.connId
+    ) || null;
+    mergedPayload = AGUIHistory.mergeMessageHistoryPayloads(
+      existingHistory && existingHistory.raw,
+      msg.payload
+    );
+  }
+
   const converted = msg.format === 'message-history'
-    ? AGUIHistory.convertMessageHistory(msg.payload)
+    ? AGUIHistory.convertMessageHistory(mergedPayload)
     : {
         conversationId: null,
         sessionName: null,
@@ -301,14 +318,15 @@ function ingestHistory(msg) {
       };
 
   const entry = {
-    connId: msg.connId,
-    url: msg.url,
+    // 同一会话的分页地址可能不同，统一沿用首次捕获的连接标识。
+    connId: existingHistory ? existingHistory.connId : msg.connId,
+    url: existingHistory ? existingHistory.url : msg.url,
     timestamp: msg.timestamp || Date.now(),
     conversationId: converted.conversationId,
     groups: converted.groups,
     latestStateSnapshot: converted.latestStateSnapshot,
     events: converted.events,
-    raw: msg.payload,
+    raw: mergedPayload,
   };
   // Replace any previous capture of the same history (page reloads and
   // per-turn refetches re-capture it) so persisted groups don't stack.
@@ -319,23 +337,23 @@ function ingestHistory(msg) {
   );
   state.histories.push(entry);
 
-  if (!state.connections.includes(msg.connId)) {
-    state.connections.push(msg.connId);
+  if (!state.connections.includes(entry.connId)) {
+    state.connections.push(entry.connId);
     updateConnectionFilter();
   }
 
-  // Real events carried by a populated event_history join the Events view.
-  for (const ev of entry.events) {
+  // 只追加当前响应携带的真实事件，避免分页重算时重复加入旧事件。
+  const eventsToAppend = incomingConverted ? incomingConverted.events : entry.events;
+  for (const ev of eventsToAppend) {
     state.events.push({
       index: state.events.length,
       data: ev,
-      connection: msg.connId,
+      connection: entry.connId,
       timestamp: ev.timestamp || entry.timestamp,
     });
   }
 
-  // Exactly one marker event per history — history never fabricates
-  // per-message events.
+  // 每次捕获只记录一个加载标记，不为历史消息伪造逐条流事件。
   state.events.push({
     index: state.events.length,
     data: {
@@ -343,9 +361,9 @@ function ingestHistory(msg) {
       url: msg.url,
       messageCount: converted.groups.length,
       conversationId: converted.conversationId,
-      payload: msg.payload,
+      payload: mergedPayload,
     },
-    connection: msg.connId,
+    connection: entry.connId,
     timestamp: entry.timestamp,
   });
 }

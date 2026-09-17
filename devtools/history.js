@@ -13,8 +13,31 @@
     return !!e && typeof e === 'object' && typeof e.type === 'string' && e.type.length > 0;
   }
 
-  // Returns 'message-history' | 'event-list' | null.
-  // Keep in sync with the page-side copy in injected.js.
+  function isMessageLike(message) {
+    return !!message && typeof message === 'object' &&
+      (message.kind === 'request' || message.kind === 'response') &&
+      Array.isArray(message.parts);
+  }
+
+  function isMessageArray(value) {
+    if (!Array.isArray(value) || value.length === 0) return false;
+    return value.slice(0, 5).every(isMessageLike);
+  }
+
+  // 从任意 JSON 包装中提取唯一的消息数组，不依赖接口路径或业务字段名。
+  function extractMessageHistory(json) {
+    if (!json || typeof json !== 'object') return null;
+    if (Array.isArray(json)) return isMessageArray(json) ? json : null;
+
+    var candidates = [];
+    Object.keys(json).forEach(function (key) {
+      if (isMessageArray(json[key])) candidates.push(json[key]);
+    });
+    return candidates.length === 1 ? candidates[0] : null;
+  }
+
+  // 返回 'message-history' | 'event-list' | null。
+  // 与 injected.js 中页面侧的结构检测保持同步。
   function detectHistoryPayload(json) {
     if (!json || typeof json !== 'object') return null;
 
@@ -22,20 +45,70 @@
       if (json.length === 0) return null;
       var evSample = json.slice(0, 5);
       var allEvents = evSample.every(isEventLike);
-      return allEvents ? 'event-list' : null;
+      if (allEvents) return 'event-list';
     }
 
-    if (Array.isArray(json.message_history) && json.message_history.length > 0) {
-      var msgSample = json.message_history.slice(0, 5);
-      var allMessages = msgSample.every(function (m) {
-        return m && typeof m === 'object' &&
-          (m.kind === 'request' || m.kind === 'response') &&
-          Array.isArray(m.parts);
-      });
-      return allMessages ? 'message-history' : null;
-    }
+    return extractMessageHistory(json) ? 'message-history' : null;
+  }
 
-    return null;
+  function messageTime(message) {
+    var messageTimestamp = Date.parse(message && message.timestamp) || 0;
+    if (messageTimestamp) return messageTimestamp;
+    var parts = message && Array.isArray(message.parts) ? message.parts : [];
+    for (var i = 0; i < parts.length; i++) {
+      var partTimestamp = Date.parse(parts[i] && parts[i].timestamp) || 0;
+      if (partTimestamp) return partTimestamp;
+    }
+    return 0;
+  }
+
+  function messageIdentity(message) {
+    var parts = message && Array.isArray(message.parts) ? message.parts : [];
+    var partIdentity = parts.map(function (part) {
+      return [
+        part && part.part_kind || '',
+        part && part.timestamp || '',
+        part && part.tool_call_id || '',
+        part && part.id || '',
+      ];
+    });
+    return JSON.stringify([
+      message && message.conversation_id || '',
+      message && message.run_id || '',
+      message && message.kind || '',
+      message && message.timestamp || '',
+      partIdentity,
+    ]);
+  }
+
+  function copyEnvelopeMetadata(source, target) {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return;
+    Object.keys(source).forEach(function (key) {
+      if (!isMessageArray(source[key])) target[key] = source[key];
+    });
+  }
+
+  // 合并已捕获的消息页：后到的数据覆盖同身份消息，最终按时间升序排列。
+  function mergeMessageHistoryPayloads(previousPayload, incomingPayload) {
+    var previous = extractMessageHistory(previousPayload) || [];
+    var incoming = extractMessageHistory(incomingPayload) || [];
+    var byIdentity = new Map();
+    var sequence = 0;
+
+    previous.concat(incoming).forEach(function (message) {
+      byIdentity.set(messageIdentity(message), { message: message, sequence: sequence++ });
+    });
+
+    var mergedMessages = Array.from(byIdentity.values());
+    mergedMessages.sort(function (a, b) {
+      return (messageTime(a.message) - messageTime(b.message)) || (a.sequence - b.sequence);
+    });
+
+    var mergedPayload = {};
+    copyEnvelopeMetadata(previousPayload, mergedPayload);
+    copyEnvelopeMetadata(incomingPayload, mergedPayload);
+    mergedPayload.message_history = mergedMessages.map(function (entry) { return entry.message; });
+    return mergedPayload;
   }
 
   function userPromptText(part) {
@@ -58,7 +131,7 @@
 
   // pydantic-ai message_history payload -> ConvertedHistory (see plan contract).
   function convertMessageHistory(payload) {
-    var messages = (payload && Array.isArray(payload.message_history)) ? payload.message_history : [];
+    var messages = extractMessageHistory(payload) || [];
     var conversationId = null;
     var entries = [];
 
@@ -190,6 +263,8 @@
 
   var api = {
     detectHistoryPayload: detectHistoryPayload,
+    extractMessageHistory: extractMessageHistory,
+    mergeMessageHistoryPayloads: mergeMessageHistoryPayloads,
     convertMessageHistory: convertMessageHistory,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

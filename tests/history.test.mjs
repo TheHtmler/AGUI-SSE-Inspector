@@ -53,10 +53,10 @@ test('converts user-prompt and text parts into text groups', () => {
   const texts = groups.filter((g) => g.type === 'text');
   assert.equal(texts.length, 3);
   assert.equal(texts[0].role, 'user');
-  assert.equal(texts[0].result, '夏季连衣裙东南亚素材策略');
+  assert.equal(texts[0].result, '示例问题');
   assert.equal(texts[1].role, 'assistant');
-  assert.equal(texts[1].result, '正在梳理商品信息...');
-  assert.equal(texts[2].result, '4 张创意卡片已全部生成并提交。\n\n<task_finished />');
+  assert.equal(texts[1].result, '正在处理示例请求...');
+  assert.equal(texts[2].result, '示例任务已完成。');
   for (const g of groups) {
     assert.equal(g.source, 'history');
     assert.equal(g.completed, true);
@@ -71,14 +71,14 @@ test('pairs tool-call and tool-return by tool_call_id', () => {
   assert.equal(tools.length, 2);
 
   const call1 = tools.find((g) => g.id === 'call-1');
-  assert.equal(call1.title, 'Tool Call: read_media_file');
-  assert.equal(call1.toolName, 'read_media_file');
-  assert.deepEqual(call1.result, { path: '/workspace/shared/case1upload.jpg' }); // args string parsed
+  assert.equal(call1.title, 'Tool Call: generic_tool_a');
+  assert.equal(call1.toolName, 'generic_tool_a');
+  assert.deepEqual(call1.result, { resource: 'example.dat' }); // args string parsed
   assert.equal(call1.toolResult, 'result A');
   assert.equal(call1.toolOutcome, 'success');
 
   const call2 = tools.find((g) => g.id === 'call-2');
-  assert.deepEqual(call2.result, { spec: '{}', type: 'form', title: '请选择创意路径' }); // args object kept
+  assert.deepEqual(call2.result, { type: 'form', title: '请选择示例选项' }); // args object kept
   assert.deepEqual(call2.toolResult, { submitted: true });
 });
 
@@ -127,7 +127,7 @@ test('extracts the latest STATE_SNAPSHOT from part metadata', () => {
   const { latestStateSnapshot } = AGUIHistory.convertMessageHistory(fixture);
   assert.equal(latestStateSnapshot.type, 'STATE_SNAPSHOT');
   assert.equal(latestStateSnapshot.timestamp, 1786091159174); // later of the two
-  assert.equal(latestStateSnapshot.snapshot.artifact_seq, 3);
+  assert.equal(latestStateSnapshot.snapshot.step, 3);
 });
 
 test('returns empty events when event_history is null', () => {
@@ -184,7 +184,7 @@ test('passes CUSTOM event_history entries through conversion', () => {
 test('extracts conversation metadata', () => {
   const converted = AGUIHistory.convertMessageHistory(fixture);
   assert.equal(converted.conversationId, 'conv-1');
-  assert.equal(converted.sessionName, '夏季连衣裙东南亚素材策略');
-  assert.equal(converted.agentName, 'creative-agent');
+  assert.equal(converted.sessionName, '示例会话');
+  assert.equal(converted.agentName, 'generic-agent');
   assert.equal(converted._metaEvents, undefined); // internal field must not leak
 });
