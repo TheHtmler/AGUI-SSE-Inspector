@@ -18,6 +18,7 @@ body {
 /* Toolbar */
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   padding: 4px 8px;
@@ -30,7 +31,17 @@ body {
 .toolbar-left, .toolbar-right {
   display: flex;
   align-items: center;
+  min-width: 0;
   gap: 6px;
+}
+
+.toolbar-left {
+  flex-wrap: wrap;
+}
+
+.toolbar-right {
+  flex: 1 1 340px;
+  justify-content: flex-end;
 }
 
 .tab-btn {
@@ -71,7 +82,7 @@ body {
   background: #3c3c3c;
 }
 
-select, input[type="text"] {
+select, input[type="search"] {
   padding: 3px 6px;
   background: #3c3c3c;
   border: 1px solid #555;
@@ -82,16 +93,20 @@ select, input[type="text"] {
   outline: none;
 }
 
-select:focus, input[type="text"]:focus {
-  border-color: #094771;
+select:focus, input[type="search"]:focus {
+  border-color: #569cd6;
 }
 
 #searchInput {
-  width: 180px;
+  flex: 1 1 180px;
+  min-width: 0;
+  max-width: 320px;
+  color-scheme: dark;
 }
 
 #typeFilter {
-  width: 160px;
+  flex: 0 1 160px;
+  min-width: 0;
 }
 
 /* Main Content */
@@ -208,6 +223,29 @@ select:focus, input[type="text"]:focus {
 
 .event-item.selected {
   background: #094771;
+}
+
+.event-item:has(.match-preview) {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.match-preview {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #cecece;
+  line-height: 1.45;
+}
+
+.event-item .match-preview {
+  flex-basis: 100%;
+}
+
+.match-preview mark {
+  background: #f5c86b;
+  color: #201808;
+  border-radius: 2px;
 }
 
 .event-index {
@@ -371,12 +409,13 @@ select:focus, input[type="text"]:focus {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  color: #666;
+  color: #a3a3a3;
+  overflow-wrap: anywhere;
   font-size: 10px;
 }
 
 .agg-card-time {
-  color: #555;
+  color: inherit;
 }
 
 .agg-status-icon {
@@ -391,6 +430,10 @@ select:focus, input[type="text"]:focus {
 
 .agg-status-icon.pending {
   color: #e89c4e;
+}
+
+.agg-status-icon.failed {
+  color: #ff8585;
 }
 
 .agg-pulse-dot {
@@ -571,6 +614,8 @@ select:focus, input[type="text"]:focus {
 .statusbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 8px;
   justify-content: space-between;
   padding: 2px 8px;
   background: #007acc;
@@ -579,7 +624,14 @@ select:focus, input[type="text"]:focus {
   flex-shrink: 0;
 }
 
+.statusbar-right {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .statusbar select {
+  max-width: 100%;
+  text-overflow: ellipsis;
   background: rgba(255,255,255,0.15);
   border-color: rgba(255,255,255,0.3);
   color: #fff;

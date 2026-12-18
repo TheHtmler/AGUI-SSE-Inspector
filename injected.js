@@ -14,6 +14,7 @@
   ];
 
   var MAX_QUEUE_SIZE = 5000;
+  var MAX_QUEUED_HISTORY_CHARS = 96 * 1024 * 1024;
 
   // Pin the truly-original fetch / EventSource on the window the first time
   // we run, so subsequent re-injections never wrap an already-wrapped fetch.
@@ -26,9 +27,7 @@
 
   // The captured event queue is preserved across re-injections so we don't
   // lose backlog when the hook is reinstalled.
-  if (!window.__AGUI_SSE_QUEUE__) {
-    window.__AGUI_SSE_QUEUE__ = [];
-  }
+  var queue = window.__AGUI_SSE_QUEUE__ || (window.__AGUI_SSE_QUEUE__ = []);
 
   // Bail out if our hook is already in place. The marker is on the function
   // itself (not just a boolean global), so if another extension swaps fetch
@@ -42,8 +41,15 @@
   function pushToQueue(item) {
     var q = window.__AGUI_SSE_QUEUE__;
     q.push(item);
-    if (q.length > MAX_QUEUE_SIZE) {
-      var dropped = q.length - MAX_QUEUE_SIZE;
+    var pendingChars = (q.__historyChars || 0) + (item.msgType === 'history-fragment' ? item.text.length : 0);
+    var dropped = 0;
+    // 大页的分片也受总量限制，避免关闭面板时积累过多历史。
+    while (q.length - dropped > MAX_QUEUE_SIZE || pendingChars > MAX_QUEUED_HISTORY_CHARS) {
+      var evicted = q[dropped++];
+      if (evicted.msgType === 'history-fragment') pendingChars -= evicted.text.length;
+    }
+    q.__historyChars = pendingChars;
+    if (dropped) {
       q.splice(0, dropped);
       q.__overflow = (q.__overflow || 0) + dropped;
     }
@@ -97,31 +103,90 @@
   }
 
   var MAX_HISTORY_BYTES = 5 * 1024 * 1024;
+  var MAX_SESSION_HISTORY_BYTES = 64 * 1024 * 1024;
+  var HISTORY_FRAGMENT_LENGTH = 256 * 1024;
 
-  // Reads a plain-JSON response body and enqueues it when it looks like
-  // conversation history. Runs off the page's code path via response.clone().
-  function captureHistoryCandidate(clonedResponse, method, url) {
-    var len = parseInt(clonedResponse.headers.get('content-length') || '0', 10);
-    if (len > MAX_HISTORY_BYTES) return;
-    clonedResponse.text().then(function (text) {
-      try {
-        if (text.length > MAX_HISTORY_BYTES) return;
-        var json = JSON.parse(text);
-        var format = detectHistoryPayload(json);
-        if (!format) return;
-        pushToQueue({
-          msgType: 'history',
-          connId: method + ' ' + url,
-          url: url,
-          method: method,
-          format: format,
-          payload: json,
-          timestamp: Date.now(),
-        });
-      } catch (e) {
-        console.debug('[AG-UI] history candidate skipped:', e);
+  function isSessionMessagesUrl(url) {
+    return /\/api\/(?:v1\/agents\/[^/?#]+\/)?sessions\/[^/?#]+\/messages\/?(?:[?#]|$)/.test(url);
+  }
+
+  // 按解压后的字节数限流。发现过大时取消观察分支，不影响页面读取原响应。
+  async function readHistoryBody(response, maxBytes) {
+    var clone = response.clone();
+    if (!clone.body) {
+      var text = await clone.text();
+      return new TextEncoder().encode(text).byteLength <= maxBytes ? text : null;
+    }
+    var reader = clone.body.getReader();
+    var decoder = new TextDecoder();
+    var bytes = 0;
+    var parts = [];
+    try {
+      for (;;) {
+        var result = await reader.read();
+        if (result.done) {
+          parts.push(decoder.decode());
+          return parts.join('');
+        }
+        bytes += result.value.byteLength;
+        if (bytes > maxBytes) {
+          // 克隆分支的 cancel 可能要等原分支读完，不能等待它才报告超限。
+          void reader.cancel().catch(function () {});
+          return null;
+        }
+        parts.push(decoder.decode(result.value, { stream: true }));
       }
-    }).catch(function () {});
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  async function captureHistoryCandidate(response, method, url, sessionMessages) {
+    var maxBytes = sessionMessages ? MAX_SESSION_HISTORY_BYTES : MAX_HISTORY_BYTES;
+    var capture = { connId: method + ' ' + url, method: method, url: url, timestamp: Date.now() };
+    function report(reason) {
+      if (sessionMessages) pushToQueue({ ...capture, msgType: 'history-error', reason: reason });
+    }
+
+    if (sessionMessages && response.ok === false) {
+      report('HTTP ' + response.status);
+      return;
+    }
+    try {
+      var declaredLength = Number(response.headers.get('content-length'));
+      if (declaredLength > maxBytes && !response.headers.get('content-encoding')) {
+        report('History response exceeds 64 MiB');
+        return;
+      }
+      var text = await readHistoryBody(response, maxBytes);
+      if (text === null) {
+        report('History response exceeds 64 MiB');
+        return;
+      }
+      var json = JSON.parse(text);
+      var format = sessionMessages && Array.isArray(json?.messages) ? 'message-history' : detectHistoryPayload(json);
+      if (!format) {
+        report('Unrecognized history response');
+        return;
+      }
+      capture.format = format;
+      if (text.length <= HISTORY_FRAGMENT_LENGTH) {
+        pushToQueue({ ...capture, msgType: 'history', payload: json });
+        return;
+      }
+      // 单个大响应分批跨越 DevTools 边界，面板组装完成后再写入历史。
+      var captureId = queue.__historyCaptureId = (queue.__historyCaptureId || 0) + 1;
+      var fragmentCount = Math.ceil(text.length / HISTORY_FRAGMENT_LENGTH);
+      for (var i = 0; i < fragmentCount; i++) {
+        pushToQueue({
+          ...capture, msgType: 'history-fragment', captureId: captureId,
+          fragmentIndex: i, fragmentCount: fragmentCount,
+          text: text.slice(i * HISTORY_FRAGMENT_LENGTH, (i + 1) * HISTORY_FRAGMENT_LENGTH),
+        });
+      }
+    } catch (_) {
+      report('History response could not be read or parsed as JSON');
+    }
   }
 
   // Extract Accept header from a fetch() request. Some upstream proxies don't
@@ -176,7 +241,7 @@
       if (typeof first === 'string') {
         url = first;
       } else if (first && typeof first === 'object') {
-        url = first.url || '';
+        url = first.url || first.href || '';
         if (first.method) method = first.method;
       }
       if (init && init.method) method = init.method;
@@ -184,15 +249,20 @@
       var requestedStream = isStreamContentType(accept);
       return originalFetch.apply(ctx, args).then(function (response) {
         try {
-          var ct = response.headers.get('content-type') || '';
+          // 相对路径和绝对路径统一到请求所在站点，避免跨站同名会话串联。
+          if (url && window.location) url = new URL(url, window.location.href).href;
+          var ct = (response.headers.get('content-type') || '').toLowerCase();
           // Accept either signal — sometimes proxies don't set the response
           // content-type correctly (e.g. AG-UI returning `*/*`).
+          var sessionMessages = String(method).toUpperCase() === 'GET' && isSessionMessagesUrl(url);
+          var captureHistory = window.__AGUI_HISTORY_ENABLED__ !== false;
           var isStream = isStreamContentType(ct) || (requestedStream && !!response.body);
-          if (isStream) {
+          if (sessionMessages && captureHistory) {
+            void captureHistoryCandidate(response, method, url, true);
+          } else if (isStream) {
             captureSSEStream(response.clone(), method, url);
-          } else if (window.__AGUI_HISTORY_ENABLED__ !== false &&
-                     ct.indexOf('application/json') !== -1) {
-            captureHistoryCandidate(response.clone(), method, url);
+          } else if (captureHistory && /(?:^|\/)json\b|\+json\b/.test(ct)) {
+            void captureHistoryCandidate(response, method, url, false);
           }
         } catch (e) {
           pushToQueue({
@@ -233,6 +303,8 @@
     var buffer = '';
     var eventIndex = 0;
     var connId = method + ' ' + url;
+    // 同一会话的重连沿用 URL。单独标识物理流，防止旧流收尾干扰新流。
+    var streamId = queue.__streamId = (queue.__streamId || 0) + 1;
 
     pushToQueue({
       msgType: 'connection',
@@ -244,20 +316,18 @@
     });
 
     function flushBuffer() {
-      var parts = buffer.split('\n\n');
+      var parts = buffer.split(/\r?\n\r?\n/);
       buffer = parts.pop() || '';
       for (var i = 0; i < parts.length; i++) {
         var part = parts[i];
         if (!part.trim()) continue;
-        var lines = part.split('\n');
-        var data = '';
+        var lines = part.split(/\r?\n/);
+        var data = [];
         for (var j = 0; j < lines.length; j++) {
           var line = lines[j];
-          if (line.indexOf('data: ') === 0) data += line.slice(6);
-          else if (line.indexOf('data:') === 0) data += line.slice(5);
+          if (line.indexOf('data:') === 0) data.push(line.slice(5).replace(/^ /, ''));
         }
-        if (!data) continue;
-        emitEvent(data);
+        if (data.length) emitEvent(data.join('\n'));
       }
     }
 
@@ -272,24 +342,20 @@
     }
 
     function emitEvent(data) {
+      var parsed;
       try {
-        var parsed = JSON.parse(data);
-        pushToQueue({
-          msgType: 'event',
-          connId: connId,
-          event: parsed,
-          index: eventIndex++,
-          timestamp: parsed.timestamp || Date.now(),
-        });
+        parsed = JSON.parse(data);
       } catch (_) {
-        pushToQueue({
-          msgType: 'event',
-          connId: connId,
-          event: { type: 'RAW', raw: data },
-          index: eventIndex++,
-          timestamp: Date.now(),
-        });
+        parsed = { type: 'RAW', raw: data };
       }
+      pushToQueue({
+        msgType: 'event',
+        connId: connId,
+        streamId: streamId,
+        event: parsed,
+        index: eventIndex++,
+        timestamp: (parsed && parsed.timestamp) || Date.now(),
+      });
     }
 
     // Detect framing by sniffing the first non-empty line. SSE lines start
@@ -299,7 +365,7 @@
     var useNDJSON = false;
 
     function decideFraming() {
-      var trimmed = buffer.replace(/^[\s﻿]+/, '');
+      var trimmed = buffer.trimStart();
       if (!trimmed) return false;
       var first = trimmed.charAt(0);
       if (first === ':') { useNDJSON = false; return true; }
@@ -321,10 +387,10 @@
     (function read() {
       reader.read().then(function (result) {
         if (result.done) {
-          if (!framingDecided) {
-            // Stream ended with very little data — best-effort
-            framingDecided = decideFraming() || true;
-          }
+          buffer += decoder.decode();
+          if (!framingDecided) decideFraming();
+          // 部分代理在最后一行后直接关流，仍按 SSE 字段解析末帧。
+          if (!useNDJSON && buffer.trim()) buffer += '\n\n';
           if (useNDJSON) flushNDJSON(); else flushBuffer();
           if (buffer.trim()) emitEvent(buffer.trim());
           buffer = '';

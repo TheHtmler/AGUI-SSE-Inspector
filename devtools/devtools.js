@@ -18,7 +18,6 @@ const HEALTH_CHECK_CODE = `(function(){
 })()`;
 
 let injectedSource = null;
-let fallbackUsed = false;
 
 // Lazy-load injected.js as a string for the eval-based fallback path.
 fetch(chrome.runtime.getURL('injected.js'))
@@ -28,7 +27,6 @@ fetch(chrome.runtime.getURL('injected.js'))
 
 function fallbackInject() {
   if (!injectedSource) return;
-  fallbackUsed = true;
   chrome.devtools.inspectedWindow.eval(injectedSource);
 }
 

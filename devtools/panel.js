@@ -3,15 +3,24 @@
 // ============================================================
 
 // --- State ---
+/** @type {typeof import('./history.js')} */
+const AGUIHistory = globalThis.AGUIHistory;
+let historyTransfer = null;
+
 const state = {
   events: [],           // All captured SSE events
+  dropped: 0,
   connections: [],      // SSE connection URLs
   selectedEvent: null,  // Currently selected event index
   selectedAggKey: null,  // Currently selected aggregated card ("type|id")
   activeTab: 'events',
   filterType: '',
+  filterGroup: '',
   filterConnection: '',
   searchQuery: '',
+  visibleEvents: 0,
+  visibleCards: 0,
+  totalCards: 0,
   histories: [],        // Captured/ imported conversation histories (see ingestHistory)
 };
 
@@ -28,15 +37,18 @@ const TYPE_CATEGORIES = {
   REASONING_MESSAGE_CONTENT: 'reasoning', REASONING_MESSAGE_END: 'reasoning',
   REASONING_MESSAGE_CHUNK: 'reasoning', REASONING_END: 'reasoning',
   REASONING_ENCRYPTED_VALUE: 'reasoning',
+  THINKING_START: 'reasoning', THINKING_END: 'reasoning',
+  THINKING_TEXT_MESSAGE_START: 'reasoning', THINKING_TEXT_MESSAGE_CONTENT: 'reasoning',
+  THINKING_TEXT_MESSAGE_END: 'reasoning',
   ACTIVITY_SNAPSHOT: 'other', ACTIVITY_DELTA: 'other',
   RAW: 'other', CUSTOM: 'other',
-  HISTORY_LOADED: 'other',
+  HISTORY_LOADED: 'other', HISTORY_CAPTURE_FAILED: 'other',
   STREAM_ERROR: 'lifecycle', STREAM_DISCONNECT: 'lifecycle',
   PAGE_NAVIGATED: 'lifecycle',
 };
 
 function getTypeCategory(type) {
-  return TYPE_CATEGORIES[type] || 'other';
+  return Object.hasOwn(TYPE_CATEGORIES, type) ? TYPE_CATEGORIES[type] : 'other';
 }
 
 function getEventSummary(event) {
@@ -46,34 +58,48 @@ function getEventSummary(event) {
     case 'RUN_FINISHED': return `run:${shorten(data.runId)}`;
     case 'RUN_ERROR': return data.message || data.code || '';
     case 'TEXT_MESSAGE_START': return `msg:${shorten(data.messageId)} role:${data.role || '?'}`;
+    case 'TEXT_MESSAGE_CHUNK':
     case 'TEXT_MESSAGE_CONTENT': return truncate(data.delta, 40);
     case 'TEXT_MESSAGE_END': return `msg:${shorten(data.messageId)}`;
     case 'TOOL_CALL_START': return `${data.toolCallName || '?'} id:${shorten(data.toolCallId)}`;
+    case 'TOOL_CALL_CHUNK':
     case 'TOOL_CALL_ARGS': return truncate(typeof data.delta === 'string' ? data.delta : JSON.stringify(data.delta), 40);
     case 'TOOL_CALL_END': return `id:${shorten(data.toolCallId)}`;
     case 'TOOL_CALL_RESULT': return truncate(typeof data.content === 'string' ? data.content : JSON.stringify(data.content), 40);
     case 'STATE_SNAPSHOT': return `keys:${Object.keys(data.snapshot || {}).length}`;
     case 'STATE_DELTA': return `ops:${(data.delta || []).length}`;
     case 'MESSAGES_SNAPSHOT': return `msgs:${(data.messages || []).length}`;
+    case 'THINKING_TEXT_MESSAGE_CONTENT':
+    case 'REASONING_MESSAGE_CHUNK':
     case 'REASONING_MESSAGE_CONTENT': return truncate(data.delta, 40);
     case 'ACTIVITY_SNAPSHOT': return `${data.activityType || ''} msg:${shorten(data.messageId)}`;
     case 'ACTIVITY_DELTA': return `ops:${(data.patch || []).length}`;
-    case 'CUSTOM': return data.name || '';
+    case 'CUSTOM': {
+      const sub = AGUIHistory.readSubAgent(data);
+      if (sub?.sessionIds) return 'SubAgent → ' + sub.sessionIds.join(', ');
+      if (sub) return [sub.type, sub.agentDisplayName || sub.agentName, '#' + sub.sessionId,
+        sub.toolCall?.toolCallName || sub.task || sub.status].filter(Boolean).join(' · ');
+      return [data.name, data.value?.code, data.value?.message].filter(Boolean).join(' · ');
+    }
     case 'STREAM_ERROR': return data.error || '';
+    case 'RAW': return truncate(typeof data.raw === 'string' ? data.raw : JSON.stringify(data.raw), 60);
     case 'STREAM_DISCONNECT': return `reason:${data.reason || '?'}`;
-    case 'HISTORY_LOADED': return `msgs:${data.messageCount} conv:${shorten(data.conversationId)}`;
+    case 'HISTORY_LOADED': return `msgs:${data.messageCount}${data.totalCaptured != null ? ' total:' + data.totalCaptured : ''} session:${data.conversationId ?? '?'}`;
+    case 'HISTORY_CAPTURE_FAILED': return data.reason;
     case 'PAGE_NAVIGATED': return truncate(data.url || '', 60);
     default: return '';
   }
 }
 
 function shorten(s) {
-  if (!s) return '?';
+  if (s == null || s === '') return '?';
+  s = String(s);
   return s.length > 8 ? s.slice(0, 8) + '..' : s;
 }
 
 function truncate(s, max) {
   if (!s) return '';
+  s = String(s);
   return s.length > max ? s.slice(0, max) + '...' : s;
 }
 
@@ -104,6 +130,9 @@ function resetCapture(opts) {
   const drainPageQueue = !!(opts && opts.drainPageQueue);
 
   state.events = [];
+  historyTransfer = null;
+  cachedAggregation = null;
+  state.dropped = 0;
   state.connections = [];
   state.histories = [];
   state.selectedEvent = null;
@@ -114,9 +143,7 @@ function resetCapture(opts) {
   const connSelect = document.getElementById('connectionFilter');
   if (connSelect) connSelect.value = '';
 
-  document.getElementById('detailPlaceholder').style.display = '';
-  document.getElementById('detailContent').style.display = 'none';
-  document.getElementById('detailContent').innerHTML = '';
+  clearEventDetail();
 
   updateConnectionFilter();
   renderEventList();
@@ -125,7 +152,7 @@ function resetCapture(opts) {
 
   if (drainPageQueue) {
     chrome.devtools.inspectedWindow.eval(
-      'if (window.__AGUI_SSE_QUEUE__) { window.__AGUI_SSE_QUEUE__.length = 0; window.__AGUI_SSE_QUEUE__.__overflow = 0; } void 0;'
+      'if (window.__AGUI_SSE_QUEUE__) { window.__AGUI_SSE_QUEUE__.length = 0; window.__AGUI_SSE_QUEUE__.__overflow = 0; window.__AGUI_SSE_QUEUE__.__historyChars = 0; } void 0;'
     );
   }
 }
@@ -141,6 +168,7 @@ function isPreserveLogEnabled() {
 }
 
 function handleNavigated(url) {
+  historyTransfer = null;
   if (isPreserveLogEnabled()) {
     state.events.push({
       index: state.events.length,
@@ -148,8 +176,7 @@ function handleNavigated(url) {
       connection: '',
       timestamp: Date.now(),
     });
-    renderEventList();
-    updateStatusbar();
+    renderActiveView();
   } else {
     resetCapture();
   }
@@ -190,17 +217,27 @@ function setupNetworkListener() {
   setInterval(checkHookHealth, 2000);
 
   // Poll the page's event queue with adaptive interval
-  const POLL_FAST = 100;
+  const POLL_FAST = 25;
   const POLL_SLOW = 500;
   const BATCH_SIZE = 200;
-  let pollTimer = null;
 
   function poll() {
     chrome.devtools.inspectedWindow.eval(
       `(function() {
         var q = window.__AGUI_SSE_QUEUE__;
         if (!q || q.length === 0) return null;
-        var batch = q.splice(0, ${BATCH_SIZE});
+        var limit = Math.min(q.length, ${BATCH_SIZE});
+        var fragments = 0;
+        for (var i = 0; i < limit; i++) {
+          if (q[i].msgType === 'history-fragment' && ++fragments === 4) {
+            limit = i + 1;
+            break;
+          }
+        }
+        var batch = q.splice(0, limit);
+        for (var item of batch) {
+          if (item.msgType === 'history-fragment') q.__historyChars -= item.text.length;
+        }
         var overflow = q.__overflow || 0;
         if (overflow) { q.__overflow = 0; }
         return JSON.stringify({ items: batch, overflow: overflow, remaining: q.length });
@@ -210,33 +247,36 @@ function setupNetworkListener() {
 
         if (err) {
           console.warn('[AG-UI] Poll error:', err);
-          pollTimer = setTimeout(poll, POLL_SLOW);
+          setTimeout(poll, POLL_SLOW);
           return;
         }
 
         if (result) {
           try {
             const data = JSON.parse(result);
-            let changed = false;
+            const startIndex = state.events.length;
 
             if (data.overflow > 0) {
+              state.dropped += data.overflow;
               console.warn(`[AG-UI] Queue overflow: ${data.overflow} events dropped`);
             }
 
             for (const msg of data.items) {
-              if (msg.msgType === 'connection') {
-                if (!state.connections.includes(msg.connId)) {
-                  state.connections.push(msg.connId);
-                  updateConnectionFilter();
-                }
-              } else if (msg.msgType === 'event') {
+              // 溢出时连接起始记录可能已经丢失，后续帧仍应可按连接筛选。
+              if ((msg.msgType === 'connection' || msg.msgType === 'event') &&
+                  !state.connections.includes(msg.connId)) {
+                state.connections.push(msg.connId);
+                updateConnectionFilter();
+              }
+              if (msg.msgType === 'event') {
+                const event = typeof msg.event?.type === 'string' ? msg.event : { type: 'RAW', raw: msg.event };
                 state.events.push({
                   index: state.events.length,
-                  data: msg.event,
+                  data: event,
                   connection: msg.connId,
-                  timestamp: msg.timestamp || Date.now(),
+                  streamId: msg.streamId,
+                  timestamp: AGUIHistory.eventTime(msg.timestamp) || Date.now(),
                 });
-                changed = true;
               } else if (msg.msgType === 'error') {
                 console.warn(`[AG-UI] Stream error [${msg.connId}]:`, msg.error);
                 state.events.push({
@@ -245,7 +285,6 @@ function setupNetworkListener() {
                   connection: msg.connId,
                   timestamp: msg.timestamp || Date.now(),
                 });
-                changed = true;
               } else if (msg.msgType === 'disconnect') {
                 state.events.push({
                   index: state.events.length,
@@ -253,20 +292,21 @@ function setupNetworkListener() {
                   connection: msg.connId,
                   timestamp: msg.timestamp || Date.now(),
                 });
-                changed = true;
-              } else if (msg.msgType === 'history') {
+              } else if (msg.msgType === 'history-error') {
+                reportHistoryFailure(msg, msg.reason);
+              } else if (msg.msgType === 'history' || msg.msgType === 'history-fragment') {
                 try {
-                  ingestHistory(msg);
-                  changed = true;
+                  if (msg.msgType === 'history') ingestHistory(msg);
+                  else receiveHistoryFragment(msg);
                 } catch (e) {
-                  console.warn('[AG-UI] History ingest error:', e);
+                  reportHistoryFailure(msg, String(e));
                 }
               }
             }
 
-            if (changed) {
-              renderEventList();
-              renderAggregated();
+            if (state.events.length > startIndex) {
+              // 重连回放可一次涌入数千帧，只更新可见页签，原始列表仅追加本批。
+              renderActiveView(startIndex);
             }
             updateStatusbar();
 
@@ -277,7 +317,7 @@ function setupNetworkListener() {
           }
         }
 
-        pollTimer = setTimeout(poll, nextInterval);
+        setTimeout(poll, nextInterval);
       }
     );
   }
@@ -288,83 +328,102 @@ function setupNetworkListener() {
 // --- History ingestion ---
 // msg: { connId, url, method, format, payload, timestamp } — from the page
 // hook (Task 4) or the Import button (Task 7).
-function ingestHistory(msg) {
-  let existingHistory = null;
-  let mergedPayload = msg.payload;
-  let incomingConverted = null;
-
-  if (msg.format === 'message-history') {
-    incomingConverted = AGUIHistory.convertMessageHistory(msg.payload);
-    existingHistory = state.histories.find(h =>
-      incomingConverted.conversationId
-        ? h.conversationId === incomingConverted.conversationId
-        : h.connId === msg.connId
-    ) || null;
-    mergedPayload = AGUIHistory.mergeMessageHistoryPayloads(
-      existingHistory && existingHistory.raw,
-      msg.payload
-    );
+// Marvy 前端的流与历史使用不同路由，服务端直连则共享 sessions 路径。
+// 会话编号始终保留为字符串，避免与 SDK 自行生成的 threadId 混用。
+function sessionRoute(connection) {
+  if (!connection || connection.startsWith('IMPORT ')) return null;
+  try {
+    const url = new URL(connection.replace(/^[A-Z]+ /, ''), 'https://relative.invalid');
+    const match = url.pathname.match(/\/api\/agui\/[^/]+\/([^/]+)\/?$/) ||
+      url.pathname.match(/\/sessions\/([^/]+)(?:\/(?:messages|agui|segments\/.+))?\/?$/);
+    if (!match) return null;
+    const id = decodeURIComponent(match[1]);
+    return {
+      id, key: 'session:' + JSON.stringify([url.origin, id]),
+      prepend: url.searchParams.has('before_id'),
+      full: url.searchParams.get('full') === '1',
+      historyField: url.pathname.endsWith('/messages') || url.pathname.endsWith('/messages/') ? 'messages' : undefined,
+    };
+  } catch {
+    return null;
   }
+}
 
-  const converted = msg.format === 'message-history'
-    ? AGUIHistory.convertMessageHistory(mergedPayload)
-    : {
-        conversationId: null,
-        sessionName: null,
-        agentName: null,
-        groups: [],
-        latestStateSnapshot: null,
-        events: Array.isArray(msg.payload) ? msg.payload : [],
-      };
+function reportHistoryFailure(msg, reason) {
+  if (!state.connections.includes(msg.connId)) {
+    state.connections.push(msg.connId);
+    updateConnectionFilter();
+  }
+  state.events.push({
+    index: state.events.length, connection: msg.connId, timestamp: msg.timestamp || Date.now(),
+    data: { type: 'HISTORY_CAPTURE_FAILED', url: msg.url, reason },
+  });
+}
 
+function receiveHistoryFragment(msg) {
+  const { captureId, fragmentIndex, fragmentCount } = msg;
+  if (fragmentIndex === 0) historyTransfer = { captureId, parts: [] };
+  if (historyTransfer?.captureId === captureId && fragmentIndex === historyTransfer.parts.length) {
+    historyTransfer.parts.push(msg.text);
+  }
+  if (fragmentIndex !== fragmentCount - 1) return;
+  const transfer = historyTransfer;
+  historyTransfer = null;
+  if (transfer?.captureId !== captureId || transfer.parts.length !== fragmentCount) {
+    reportHistoryFailure(msg, 'Part of the history response was lost from the capture queue');
+    return;
+  }
+  ingestHistory({ ...msg, payload: JSON.parse(transfer.parts.join('')) });
+}
+
+function ingestHistory(msg) {
+  const isHistory = msg.format === 'message-history';
+  const route = msg.method === 'IMPORT' ? null : sessionRoute(msg.url || msg.connId);
+  const messages = isHistory ? AGUIHistory.extractMessageHistory(msg.payload, route?.historyField) : null;
+  const id = route?.id ?? msg.payload.session_id ??
+    messages?.find(m => m?.conversation_id != null)?.conversation_id ?? msg.payload.conversation_id ??
+    (msg.payload.agent_name ? msg.payload.id : null);
+  const conversationId = id == null ? null : String(id);
+  const scope = route?.key || (conversationId ? 'thread:' + conversationId : 'conn:' + msg.connId);
+  const existing = state.histories.find(h => h.scope === scope && h.format === msg.format);
+  const payload = isHistory
+    ? AGUIHistory.mergeMessageHistoryPayloads(route?.full ? null : existing?.raw, msg.payload, route?.prepend, route?.historyField)
+    : msg.payload;
+  const converted = isHistory ? AGUIHistory.convertMessageHistory(payload, conversationId) : null;
   const entry = {
-    // 同一会话的分页地址可能不同，统一沿用首次捕获的连接标识。
-    connId: existingHistory ? existingHistory.connId : msg.connId,
-    url: existingHistory ? existingHistory.url : msg.url,
-    timestamp: msg.timestamp || Date.now(),
-    conversationId: converted.conversationId,
-    groups: converted.groups,
-    latestStateSnapshot: converted.latestStateSnapshot,
-    events: converted.events,
-    raw: mergedPayload,
+    connId: existing?.connId || msg.connId, url: existing?.url || msg.url, format: msg.format,
+    timestamp: msg.timestamp || Date.now(), scope, conversationId,
+    groups: converted?.groups || [], latestStateSnapshot: converted?.latestStateSnapshot,
+    raw: payload,
   };
-  // Replace any previous capture of the same history (page reloads and
-  // per-turn refetches re-capture it) so persisted groups don't stack.
-  state.histories = state.histories.filter(h =>
-    entry.conversationId
-      ? h.conversationId !== entry.conversationId
-      : h.connId !== entry.connId
-  );
-  state.histories.push(entry);
+  if (existing) state.histories[state.histories.indexOf(existing)] = entry;
+  else state.histories.push(entry);
 
   if (!state.connections.includes(entry.connId)) {
     state.connections.push(entry.connId);
     updateConnectionFilter();
   }
 
-  // 只追加当前响应携带的真实事件，避免分页重算时重复加入旧事件。
-  const eventsToAppend = incomingConverted ? incomingConverted.events : entry.events;
-  for (const ev of eventsToAppend) {
-    state.events.push({
-      index: state.events.length,
-      data: ev,
-      connection: entry.connId,
-      timestamp: ev.timestamp || entry.timestamp,
-    });
+  // 只保留本页原始响应，避免每次翻页都在事件中重复持有整份合并历史。
+  const events = isHistory ? msg.payload.event_history : msg.payload;
+  if (AGUIHistory.detectHistoryPayload(events) === 'event-list') {
+    for (const ev of events) {
+      if (!ev || typeof ev.type !== 'string') continue;
+      state.events.push({
+        index: state.events.length, data: ev, connection: entry.connId,
+        timestamp: AGUIHistory.eventTime(ev.timestamp) || entry.timestamp,
+      });
+    }
   }
-
-  // 每次捕获只记录一个加载标记，不为历史消息伪造逐条流事件。
   state.events.push({
     index: state.events.length,
     data: {
-      type: 'HISTORY_LOADED',
-      url: msg.url,
-      messageCount: converted.groups.length,
-      conversationId: converted.conversationId,
-      payload: mergedPayload,
+      type: 'HISTORY_LOADED', url: msg.url, conversationId,
+      messageCount: messages?.length ?? events?.length ?? 0,
+      totalCaptured: isHistory ? payload.message_history.length : undefined,
+      payload: msg.payload,
     },
-    connection: entry.connId,
-    timestamp: entry.timestamp,
+    connection: entry.connId, timestamp: entry.timestamp,
   });
 }
 
@@ -462,11 +521,15 @@ document.addEventListener('click', function(e) {
 });
 
 function escapeHTML(s) {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+const timeFormatter = new Intl.DateTimeFormat('en-US', {
+  hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit',
+});
+
 function formatTime(ts) {
-  return new Date(ts).toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return Number.isFinite(ts) && Math.abs(ts) <= 8.64e15 ? timeFormatter.format(ts) : '';
 }
 
 // Highlights the tool name inside a card title ("Tool Call: bash" ->
@@ -485,29 +548,148 @@ function highlightToolName(title, toolName) {
 // instead of a static icon, so "in progress" is visible at a glance and
 // doesn't read as finished/stalled.
 function renderStatusBadge(g) {
+  if (g.status && g.status !== 'running' && g.status !== 'done') {
+    const kind = ['error', 'failed', 'failure', 'retry'].includes(g.status) ? 'failed' : 'pending';
+    return `<span class="agg-status-icon ${kind}">${escapeHTML(g.status)}</span>`;
+  }
   return g.completed
     ? `<span class="agg-status-icon done">&#10003; done</span>`
     : `<span class="agg-status-icon pending"><span class="agg-pulse-dot"></span>running</span>`;
 }
 
-// --- Event List Rendering ---
-function getFilteredEvents() {
-  return state.events.filter(evt => {
+// 捕获列表只追加或整体清空。改关键词和卡片类型时复用完整的聚合结果。
+let cachedAggregation = null;
+function currentGroups() {
+  const { events, filterConnection } = state;
+  if (!cachedAggregation || cachedAggregation.count !== events.length ||
+      cachedAggregation.connection !== filterConnection) {
+    cachedAggregation = { count: events.length, connection: filterConnection, groups: computeAggregated() };
+  }
+  return cachedAggregation.groups;
+}
+
+// 只高亮纯文本片段。先截取、再转义，避免搜索词或流里的标签进入 HTML。
+function matchPreview(value, query, position) {
+  if (value == null) return '';
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  const pos = position ?? text.toLowerCase().indexOf(query);
+  if (pos < 0) return '';
+  const end = pos + query.length;
+  const before = (pos > 28 ? '…' : '') + text.slice(Math.max(0, pos - 28), pos);
+  const after = text.slice(end, end + 44) + (text.length > end + 44 ? '…' : '');
+  return escapeHTML(before) + '<mark>' + escapeHTML(text.slice(pos, end)) + '</mark>' + escapeHTML(after);
+}
+
+// 原始搜索和聚合共用流的边界。每次重连重新开始，搜索可保留所有回放帧。
+function streamForEvent(streams, event) {
+  const { connection, streamId, data } = event;
+  if (data.type === 'PAGE_NAVIGATED') {
+    streams.clear();
+    return null;
+  }
+  if (state.filterConnection && connection !== state.filterConnection) return null;
+  if (!streams.has(connection)) streams.set(connection, new Map());
+  const connections = streams.get(connection);
+  let stream = connections.get(streamId);
+  if (!stream || data.type === 'RUN_STARTED') {
+    stream = { threadId: data.threadId ?? stream?.threadId, runId: data.runId, offset: 0 };
+    connections.set(streamId, stream);
+  }
+  return stream;
+}
+
+// CHUNK 只需在首帧给出编号。只在同一物理流、同一分片类型内沿用，保留原始数据。
+function blockId(stream, event) {
+  const { type, messageId, toolCallId } = event.data;
+  const id = type.startsWith('TOOL_CALL_') ? toolCallId : messageId;
+  if (!type.endsWith('_CHUNK')) return id;
+  stream.chunkIds ??= new Map();
+  const resolved = id ?? stream.chunkIds.get(type) ?? 'chunk-' + event.index;
+  stream.chunkIds.set(type, resolved);
+  return resolved;
+}
+
+// 不能从去重后的卡片反推原始搜索结果，否则同一轮回放只能命中一次。
+function deltaSequences() {
+  const streams = new Map();
+  const sequences = [];
+  for (const evt of state.events) {
+    const stream = streamForEvent(streams, evt);
+    if (!stream) continue;
+    const { type, delta } = evt.data;
+    const category = getTypeCategory(type);
+    if (!['text', 'reasoning', 'tool'].includes(category)) continue;
+    const key = type.startsWith('THINKING_') ? 'thinking' : category + ':' + blockId(stream, evt);
+    stream.blocks ??= new Map();
+    if (type.endsWith('_START') || type.endsWith('_END')) stream.blocks.delete(key);
+    if (typeof delta !== 'string' || !delta) continue;
+    if (!stream.blocks.has(key)) {
+      const frames = [];
+      sequences.push(frames);
+      stream.blocks.set(key, frames);
+    }
+    stream.blocks.get(key).push(evt);
+  }
+  return sequences;
+}
+
+// 只返回和匹配区间相交的帧，不把同一条长消息的其他片段也算作命中。
+function matchDeltas(query, matches) {
+  if (query.length < 2) return;
+  for (const frames of deltaSequences()) {
+    if (frames.length < 2) continue;
+    const content = frames.map(e => e.data.delta).join('');
+    const lower = content.toLowerCase();
+    let at = lower.indexOf(query);
+    if (at < 0) continue;
+    let start = 0;
+    let previewAt = -1;
+    let preview = '';
+    for (const frame of frames) {
+      const end = start + frame.data.delta.toLowerCase().length;
+      while (at >= 0 && at + query.length <= start) at = lower.indexOf(query, at + 1);
+      if (at < 0) break;
+      if (at < end) {
+        if (previewAt !== at) {
+          preview = matchPreview(content, query, at);
+          previewAt = at;
+        }
+        matches.set(frame.index, preview);
+      }
+      start = end;
+    }
+  }
+}
+
+function getFilteredEvents(events = state.events, matches = new Map()) {
+  const query = state.searchQuery.trim().toLowerCase();
+  if (query) matchDeltas(query, matches);
+  return events.filter(evt => {
     if (state.filterType && evt.data.type !== state.filterType) return false;
     if (state.filterConnection && evt.connection !== state.filterConnection) return false;
-    if (state.searchQuery) {
-      const json = JSON.stringify(evt.data).toLowerCase();
-      if (!json.includes(state.searchQuery.toLowerCase())) return false;
+    if (query && !matches.has(evt.index)) {
+      const preview = matchPreview(evt.data.delta, query) || matchPreview(evt.data.content, query) ||
+        matchPreview(evt.data, query) || matchPreview(evt.connection, query) ||
+        matchPreview('#' + (evt.index + 1) + ' ' + getEventSummary(evt), query);
+      if (!preview) return false;
+      matches.set(evt.index, preview);
     }
     return true;
   });
 }
 
-function renderEventList() {
+function renderEventList(startIndex = 0) {
   const list = document.getElementById('eventList');
-  const filtered = getFilteredEvents();
+  // 新增的增量可能让前一批中的半句话也命中，此时需要重算已显示的行。
+  const append = startIndex > 0 && !state.searchQuery && state.visibleEvents > 0;
+  const matches = new Map();
+  const filtered = getFilteredEvents(append ? state.events.slice(startIndex) : state.events, matches);
+  state.visibleEvents = (append ? state.visibleEvents : 0) + filtered.length;
+  if (!append && state.selectedEvent != null && !filtered.some(evt => evt.index === state.selectedEvent)) {
+    clearEventDetail();
+  }
 
-  list.innerHTML = filtered.map(evt => {
+  const html = filtered.map(evt => {
     const cat = getTypeCategory(evt.data.type);
     const selected = state.selectedEvent === evt.index ? ' selected' : '';
     const summary = getEventSummary(evt);
@@ -515,21 +697,25 @@ function renderEventList() {
 
     return `<div class="event-item${selected}" data-index="${evt.index}">
       <span class="event-index">#${evt.index + 1}</span>
-      <span class="event-type-badge type-${cat}">${evt.data.type}</span>
+      <span class="event-type-badge type-${cat}">${escapeHTML(evt.data.type)}</span>
       <span class="event-summary">${escapeHTML(summary)}</span>
       <span class="event-time">${time}</span>
+      ${matches.has(evt.index) ? `<div class="match-preview">${matches.get(evt.index)}</div>` : ''}
     </div>`;
   }).join('');
 
-  // Re-attach click handlers
-  list.querySelectorAll('.event-item').forEach(el => {
-    el.addEventListener('click', () => {
-      const index = parseInt(el.dataset.index);
-      selectEvent(index);
-    });
-  });
+  if (append) list.insertAdjacentHTML('beforeend', html);
+  else list.innerHTML = html || '<div class="detail-placeholder">' +
+    (state.events.length ? 'No matching events' : 'No events yet') + '</div>';
 
-  document.getElementById('eventCount').textContent = `${state.events.length} events`;
+  updateStatusbar();
+}
+
+function clearEventDetail() {
+  state.selectedEvent = null;
+  document.getElementById('detailPlaceholder').style.display = '';
+  document.getElementById('detailContent').style.display = 'none';
+  document.getElementById('detailContent').innerHTML = '';
 }
 
 function selectEvent(index) {
@@ -550,445 +736,361 @@ function selectEvent(index) {
 }
 
 // --- Delta Aggregation Engine ---
+// 路由中的会话编号优先。通用 AG-UI 连接仍然以 threadId 关联历史。
 function computeAggregated() {
-  const groups = [];
-  const textMessages = {};   // messageId -> { start, deltas, end, events }
-  const toolCalls = {};      // toolCallId -> { start, deltas, end, result, events }
-  const reasoning = {};      // messageId -> { start, deltas, end, events }
-  let stateSnapshot = null;
-  const stateDeltas = [];
-  let stateFirstTs = null;    // earliest STATE_SNAPSHOT/STATE_DELTA timestamp, for ordering the card
-  let activitySnapshots = {}; // messageId -> snapshot
-  const activityDeltas = {};  // messageId -> [deltas]
-  const activityFirstTs = {}; // messageId -> earliest timestamp seen
-  const customEvents = [];    // CUSTOM + structurally-matched extension events
+  const sessions = new Map();
+  const streams = new Map();
+  const routes = new Map();
+  const aliases = new Map();
+  const filter = state.filterConnection;
+  function sessionFor(key, id) {
+    if (!sessions.has(key)) sessions.set(key, { key, id, events: [], histories: [], runs: new Map() });
+    return sessions.get(key);
+  }
 
-  // Apply connection filter to avoid merging duplicates from multiple connections
-  const events = state.filterConnection
-    ? state.events.filter(e => e.connection === state.filterConnection)
-    : state.events;
-
-  // Correlate connections to AG-UI threads (RUN_STARTED & co. carry a
-  // threadId) so a filtered view can fold in history from the same session.
-  const connThreads = new Map(); // connId -> Set<threadId>
   for (const evt of state.events) {
-    const tid = evt.data && evt.data.threadId;
-    if (typeof tid === 'string' && tid) {
-      let set = connThreads.get(evt.connection);
-      if (!set) connThreads.set(evt.connection, (set = new Set()));
-      set.add(tid);
+    const conn = evt.connection;
+    const data = evt.data;
+    const stream = streamForEvent(streams, evt);
+    if (!stream) continue;
+    if (['HISTORY_LOADED', 'HISTORY_CAPTURE_FAILED', 'STREAM_ERROR', 'STREAM_DISCONNECT'].includes(data.type)) continue;
+    if (!routes.has(conn)) routes.set(conn, sessionRoute(conn));
+    const route = routes.get(conn);
+    if (!stream.session) {
+      const id = route?.id ?? stream.threadId;
+      const key = route?.key || (id != null ? 'thread:' + id : 'conn:' + conn);
+      const session = sessionFor(key, id);
+      // 手动导入的文件没有地址，仅在标识能唯一定位实时会话时关联。
+      if (route) {
+        for (const alias of [route.id, data.threadId]) {
+          if (alias == null) continue;
+          const name = 'thread:' + alias;
+          aliases.set(name, !aliases.has(name) || aliases.get(name) === session ? session : null);
+        }
+      }
+      const runId = stream.runId;
+      stream.session = session;
+      if (data.type === 'RUN_STARTED' && runId) {
+        if (!session.runs.has(runId)) session.runs.set(runId, []);
+        stream.frames = session.runs.get(runId);
+      }
+    }
+
+    // resume(0) 从 RUN_STARTED 开始重放。只折叠同轮同位置、内容完全相同的帧。
+    // 时间戳精度不足以区分 token；原始事件视图始终保留每次捕获。
+    const id = blockId(stream, evt);
+    if (stream.frames) {
+      const index = stream.offset++;
+      const previous = stream.frames[index];
+      if (previous && JSON.stringify(previous) === JSON.stringify(data)) continue;
+      if (!previous) stream.frames.push(data);
+    }
+    stream.session.events.push({ ...evt, runId: stream.runId || data.runId, blockId: id });
+  }
+
+  const historyOnly = filter && state.histories.some(h => h.connId === filter);
+  for (const history of state.histories) {
+    if (history.format !== 'message-history') continue;
+    if (historyOnly && history.connId !== filter) continue;
+    const session = sessions.get(history.scope) || aliases.get(history.scope);
+    if (filter && !historyOnly && !session) continue;
+    (session || sessionFor(history.scope, history.conversationId)).histories.push(history);
+  }
+
+  const groups = [];
+  const keys = new Set();
+  for (const session of sessions.values()) {
+    const projected = aggregateSession(session);
+    for (const group of projected) {
+      const key = group.type + '|' + group.id;
+      group.sessionId = session.id;
+      if (keys.has(key) || session.key.startsWith('session:')) {
+        group.cardKey = JSON.stringify([session.key, group.runId, key]);
+        if (keys.has(group.cardKey)) group.cardKey += '#' + (group.events[0]?.index ?? groups.length);
+      }
+      keys.add(aggCardKey(group));
+      groups.push(group);
+    }
+  }
+  return groups.sort((a, b) => (a.timestamp - b.timestamp) ||
+    ((a.events[0]?.index ?? -1) - (b.events[0]?.index ?? -1)));
+}
+
+function parseToolArgs(deltas) {
+  const objects = deltas.filter(d => d && typeof d === 'object');
+  if (objects.length) return objects.at(-1);
+  const strings = deltas.filter(d => typeof d === 'string');
+  const joined = strings.join('');
+  if (!joined) return '';
+  try { return JSON.parse(joined); } catch {}
+  // 部分提供方每次发送截至当前的完整参数，取最后一个可解析的版本。
+  for (let i = strings.length - 1; i >= 0; i--) {
+    if (!/^\s*[[{]/.test(strings[i])) continue;
+    try { return JSON.parse(strings[i]); } catch {}
+  }
+  return joined;
+}
+
+function aggregateSession(session) {
+  const groups = [];
+  const blocks = new Map();
+  const tools = AGUIHistory.createToolIndex();
+  const subAgents = new Map();
+  const activities = new Map();
+  const terminals = new Map();
+  let snapshot;
+  let stateTime;
+  let statePatches = [];
+
+  for (const h of session.histories) {
+    if (h.latestStateSnapshot) snapshot = h.latestStateSnapshot.snapshot;
+  }
+
+  // 文本与思考采用相同的增量规则。THINKING 没有 messageId，按轮次和块分开。
+  function appendBlock(evt, type, action, id) {
+    const data = evt.data;
+    const key = JSON.stringify([evt.runId || evt.connection, type, id]);
+    let group = blocks.get(key);
+    if (!group || (group.completed && action !== 'end')) {
+      if (action === 'end') return;
+      group = {
+        type, title: type === 'text' ? 'Text Message' : id == null ? 'Thinking' : 'Reasoning',
+        id: id ?? 'thinking-' + evt.index, runId: evt.runId,
+        role: type === 'text' ? data.role || 'assistant' : undefined,
+        timestamp: evt.timestamp, resultType: 'text', result: '',
+        completed: false, events: [], deltaCount: 0,
+      };
+      blocks.set(key, group);
+      groups.push(group);
+    }
+    group.events.push(evt);
+    if (action === 'end') group.completed = true;
+    if (action === 'content' && typeof data.delta === 'string') {
+      group.result += data.delta;
+      group.deltaCount++;
     }
   }
 
-  // Which captured histories participate in this view:
-  //   - no filter: all of them fold in
-  //   - a history entry selected (its own connId, 'IMPORT …' or the history
-  //     endpoint URL): that history alone
-  //   - a stream connection selected: only histories whose conversationId
-  //     matches one of the connection's threadIds (same session); when
-  //     nothing matches, the view stays strictly limited to live data
-  let includedHistories;
-  if (!state.filterConnection) {
-    includedHistories = state.histories;
-  } else if (state.histories.some(h => h.connId === state.filterConnection)) {
-    includedHistories = state.histories.filter(h => h.connId === state.filterConnection);
-  } else {
-    const threads = connThreads.get(state.filterConnection);
-    includedHistories = threads
-      ? state.histories.filter(h => h.conversationId && threads.has(h.conversationId))
-      : [];
-  }
-
-  // Deduplicate: skip events with same type + id + delta from different connections
-  const seen = new Set();
-  for (const evt of events) {
+  for (const evt of session.events) {
     const d = evt.data;
-    // Deduplicate events from multiple connections with same content
-    const dedupKey = d.type + '|' + (d.messageId || d.toolCallId || d.name || '') + '|' + evt.timestamp;
-    if (seen.has(dedupKey)) continue;
-    seen.add(dedupKey);
-
-    // Use connection-scoped keys to isolate data from different SSE connections
-    const conn = evt.connection || '';
+    const runId = evt.runId;
     switch (d.type) {
       case 'TEXT_MESSAGE_START':
-        textMessages[conn + '|' + d.messageId] = { start: d, deltas: [], end: null, events: [evt] };
+      case 'TEXT_MESSAGE_CONTENT':
+      case 'TEXT_MESSAGE_CHUNK':
+      case 'TEXT_MESSAGE_END':
+        appendBlock(evt, 'text', d.type.endsWith('_START') ? 'start' : d.type.endsWith('_END') ? 'end' : 'content', evt.blockId);
         break;
-      case 'TEXT_MESSAGE_CONTENT': {
-        const k = conn + '|' + d.messageId;
-        if (textMessages[k]) {
-          textMessages[k].deltas.push(d.delta);
-          textMessages[k].events.push(evt);
-        }
-        break;
-      }
-      case 'TEXT_MESSAGE_END': {
-        const k = conn + '|' + d.messageId;
-        if (textMessages[k]) {
-          textMessages[k].end = d;
-          textMessages[k].events.push(evt);
-        }
+      case 'REASONING_START':
+      case 'REASONING_MESSAGE_START':
+      case 'REASONING_MESSAGE_CONTENT':
+      case 'REASONING_MESSAGE_CHUNK':
+      case 'REASONING_MESSAGE_END':
+      case 'REASONING_END':
+      case 'THINKING_START':
+      case 'THINKING_TEXT_MESSAGE_START':
+      case 'THINKING_TEXT_MESSAGE_CONTENT':
+      case 'THINKING_TEXT_MESSAGE_END':
+      case 'THINKING_END': {
+        const thinking = d.type.startsWith('THINKING');
+        const action = d.type.endsWith('_START') ? 'start' : d.type.endsWith('_END') ? 'end' : 'content';
+        appendBlock(evt, 'reasoning', action, thinking ? null : evt.blockId);
         break;
       }
       case 'TOOL_CALL_START':
-        toolCalls[conn + '|' + d.toolCallId] = { start: d, deltas: [], end: null, result: null, events: [evt] };
-        break;
-      case 'TOOL_CALL_ARGS': {
-        const k = conn + '|' + d.toolCallId;
-        if (toolCalls[k]) {
-          toolCalls[k].deltas.push(d.delta);
-          toolCalls[k].events.push(evt);
-        }
-        break;
-      }
+      case 'TOOL_CALL_ARGS':
+      case 'TOOL_CALL_CHUNK':
+      case 'TOOL_CALL_RESULT':
       case 'TOOL_CALL_END': {
-        const k = conn + '|' + d.toolCallId;
-        if (toolCalls[k]) {
-          toolCalls[k].end = d;
-          toolCalls[k].events.push(evt);
+        const id = evt.blockId;
+        let group = tools.find(id, runId);
+        if (!group || d.type === 'TOOL_CALL_START') {
+          const toolName = d.toolCallName || '?';
+          group = {
+            type: 'tool', id, runId, title: 'Tool Call: ' + toolName, toolName,
+            timestamp: evt.timestamp, events: [], deltas: [], toolResult: null, completed: false,
+          };
+          tools.add(group);
+          groups.push(group);
         }
-        break;
-      }
-      case 'TOOL_CALL_RESULT': {
-        const k = conn + '|' + d.toolCallId;
-        if (toolCalls[k]) {
-          toolCalls[k].result = d;
-          toolCalls[k].events.push(evt);
-        }
-        break;
-      }
-      case 'REASONING_MESSAGE_START':
-        reasoning[conn + '|' + d.messageId] = { start: d, deltas: [], end: null, events: [evt] };
-        break;
-      case 'REASONING_MESSAGE_CONTENT': {
-        const k = conn + '|' + d.messageId;
-        if (reasoning[k]) {
-          reasoning[k].deltas.push(d.delta);
-          reasoning[k].events.push(evt);
-        }
-        break;
-      }
-      case 'REASONING_MESSAGE_END': {
-        const k = conn + '|' + d.messageId;
-        if (reasoning[k]) {
-          reasoning[k].end = d;
-          reasoning[k].events.push(evt);
-        }
+        group.events.push(evt);
+        if (d.delta != null) group.deltas.push(d.delta);
+        if (d.type === 'TOOL_CALL_RESULT') group.toolResult = d.content;
+        if (d.type === 'TOOL_CALL_END' || d.type === 'TOOL_CALL_RESULT') group.completed = true;
         break;
       }
       case 'STATE_SNAPSHOT':
-        stateSnapshot = d.snapshot;
-        if (stateFirstTs === null || evt.timestamp < stateFirstTs) stateFirstTs = evt.timestamp;
+        snapshot = d.snapshot;
+        statePatches = [];
+        stateTime = evt.timestamp;
         break;
       case 'STATE_DELTA':
-        stateDeltas.push(d.delta);
-        if (stateFirstTs === null || evt.timestamp < stateFirstTs) stateFirstTs = evt.timestamp;
+        stateTime ??= evt.timestamp;
+        statePatches.push(d.delta);
         break;
       case 'ACTIVITY_SNAPSHOT':
-        activitySnapshots[d.messageId] = { ...d };
-        activityDeltas[d.messageId] = activityDeltas[d.messageId] || [];
-        if (activityFirstTs[d.messageId] === undefined || evt.timestamp < activityFirstTs[d.messageId]) activityFirstTs[d.messageId] = evt.timestamp;
+        activities.set(d.messageId, { snapshot: d, timestamp: evt.timestamp, patches: [] });
         break;
       case 'ACTIVITY_DELTA':
-        activityDeltas[d.messageId] = activityDeltas[d.messageId] || [];
-        activityDeltas[d.messageId].push(d.patch);
-        if (activityFirstTs[d.messageId] === undefined || evt.timestamp < activityFirstTs[d.messageId]) activityFirstTs[d.messageId] = evt.timestamp;
+        activities.get(d.messageId)?.patches.push(d.patch);
         break;
-      case 'CUSTOM':
-        customEvents.push(evt);
+      case 'RUN_FINISHED':
+        if (!terminals.has(runId)) terminals.set(runId, 'done');
         break;
-      default:
-        // Vendor-specific extension events (unknown type, but structurally
-        // event-like): surface them as custom cards instead of dropping them.
-        if (typeof d.type === 'string' && !(d.type in TYPE_CATEGORIES)) {
-          customEvents.push(evt);
-        }
+      case 'RUN_ERROR':
+        terminals.set(runId, 'error');
         break;
-    }
-  }
-
-  // Build aggregated results
-  // Extract original id from connection-scoped key "conn|id"
-  const originalId = (key) => key.includes('|') ? key.split('|').slice(1).join('|') : key;
-
-  // Text messages
-  for (const [id, msg] of Object.entries(textMessages)) {
-    const fullText = msg.deltas.join('');
-    const completed = !!msg.end;
-    groups.push({
-      type: 'text',
-      title: `Text Message`,
-      id: originalId(id),
-      role: msg.start.role || 'assistant',
-      result: fullText,
-      resultType: 'text',
-      deltaCount: msg.deltas.length,
-      completed,
-      events: msg.events,
-      timestamp: msg.events[0].timestamp,
-    });
-  }
-
-  // Tool calls
-  for (const [id, tc] of Object.entries(toolCalls)) {
-    let argsParsed = null;
-    if (tc.deltas.length === 0) {
-      argsParsed = '';
-    } else {
-      const strDeltas = tc.deltas.filter(d => typeof d === 'string');
-      const objDeltas = tc.deltas.filter(d => typeof d === 'object' && d !== null);
-
-      // Strategy 1: if any delta is already an object, use the last one
-      if (objDeltas.length > 0) {
-        argsParsed = objDeltas[objDeltas.length - 1];
-      }
-
-      // Strategy 2: standard incremental join
-      if (argsParsed === null && strDeltas.length > 0) {
-        const joined = strDeltas.join('');
-        try { argsParsed = JSON.parse(joined); } catch {}
-      }
-
-      // Strategy 3: detect accumulated pattern
-      // If multiple string deltas share the same opening prefix,
-      // they are accumulated (each is the full text so far), not incremental.
-      // Use only the longest one (the most complete state).
-      if (argsParsed === null && strDeltas.length > 1) {
-        const prefix = strDeltas[0].substring(0, Math.min(8, strDeltas[0].length));
-        const isAccumulated = strDeltas.length > 2 &&
-          strDeltas.filter(d => d.startsWith(prefix)).length > strDeltas.length * 0.3;
-        if (isAccumulated) {
-          // Use the longest delta (most complete accumulated value)
-          let longest = strDeltas[0];
-          for (const d of strDeltas) {
-            if (d.length > longest.length) longest = d;
-          }
-          try { argsParsed = JSON.parse(longest.trim()); } catch {}
+      default: {
+        if (d.type !== 'CUSTOM' && Object.hasOwn(TYPE_CATEGORIES, d.type)) break;
+        const sub = AGUIHistory.readSubAgent(d);
+        if (sub) {
+          AGUIHistory.recordSubAgent(subAgents, sub, evt.timestamp, runId, evt);
+          break;
         }
-      }
-
-      // Strategy 4: try each individual delta for valid JSON
-      if (argsParsed === null) {
-        for (let i = tc.deltas.length - 1; i >= 0; i--) {
-          const d = tc.deltas[i];
-          if (typeof d === 'string' && d.length > 2) {
-            try { argsParsed = JSON.parse(d); break; } catch {}
-          }
-        }
-      }
-
-      // Strategy 5: raw fallback
-      if (argsParsed === null) {
-        argsParsed = strDeltas.join('');
+        const terminal = AGUIHistory.terminalGroup(d, runId, evt.timestamp, evt);
+        if (terminal) terminals.set(terminal.runId, terminal.status);
+        const label = d.type === 'CUSTOM' ? d.name || '?' : d.type;
+        groups.push(terminal || {
+          type: 'custom', title: 'Custom: ' + label, id: label + '#' + (evt.index + 1),
+          runId, timestamp: evt.timestamp, events: [evt], deltaCount: 0, completed: true,
+          result: d.value !== undefined ? d.value : d, resultType: 'json',
+        });
       }
     }
-    const completed = !!tc.end;
-    const toolName = tc.start.toolCallName || '?';
-    groups.push({
-      type: 'tool',
-      title: `Tool Call: ${toolName}`,
-      toolName,
-      id: originalId(id),
-      result: argsParsed,
-      resultType: typeof argsParsed === 'object' ? 'json' : 'text',
-      toolResult: tc.result ? tc.result.content : null,
-      deltaCount: tc.deltas.length,
-      completed,
-      events: tc.events,
-      timestamp: tc.events[0].timestamp,
-    });
   }
 
-  // Reasoning
-  for (const [id, r] of Object.entries(reasoning)) {
-    const fullText = r.deltas.join('');
-    const completed = !!r.end;
-    groups.push({
-      type: 'reasoning',
-      title: `Reasoning`,
-      id: originalId(id),
-      result: fullText,
-      resultType: 'text',
-      deltaCount: r.deltas.length,
-      completed,
-      events: r.events,
-      timestamp: r.events[0].timestamp,
-    });
-  }
-
-  // State baseline: when the live stream sent no STATE_SNAPSHOT (e.g. a
-  // continued thread), seed from the most recent history snapshot, then let
-  // live STATE_DELTAs apply on top. A live snapshot replaces this baseline.
-  if (stateSnapshot === null) {
-    let best = null;
-    for (const h of includedHistories) {
-      const snap = h.latestStateSnapshot;
-      if (snap && snap.snapshot !== undefined &&
-          (best === null || (snap.timestamp || 0) > (best.timestamp || 0))) {
-        best = snap;
-      }
+  for (const group of groups) {
+    if (group.type === 'tool') {
+      group.result = parseToolArgs(group.deltas);
+      group.resultType = typeof group.result === 'object' ? 'json' : 'text';
+      group.deltaCount = group.deltas.length;
+      delete group.deltas;
     }
-    if (best) stateSnapshot = best.snapshot;
-  }
-
-  // State
-  if (stateSnapshot !== null || stateDeltas.length > 0) {
-    let currentState = stateSnapshot ? JSON.parse(JSON.stringify(stateSnapshot)) : {};
-    for (const ops of stateDeltas) {
-      currentState = applyJsonPatch(currentState, ops);
+    if (!group.completed && group.runId && terminals.has(group.runId)) {
+      group.status = terminals.get(group.runId);
+      group.completed = true;
     }
+  }
+  groups.push(...subAgents.values());
+  if (snapshot !== undefined || statePatches.length) {
     groups.push({
-      type: 'state',
-      title: 'Aggregated State',
-      id: 'state',
-      result: currentState,
-      resultType: 'json',
-      deltaCount: stateDeltas.length,
-      completed: true,
-      events: [],
-      // 0 when the state came only from a history baseline (no live
-      // STATE_SNAPSHOT/STATE_DELTA event) — sorts first and hides the time
-      // badge, since there's no real "occurred at" moment to show.
-      timestamp: stateFirstTs !== null ? stateFirstTs : 0,
+      type: 'state', title: 'Aggregated State', id: 'state', timestamp: stateTime ?? 0,
+      result: applyPatches(snapshot ?? {}, statePatches), resultType: 'json',
+      deltaCount: statePatches.length, completed: true, events: [],
     });
   }
-
-  // Activity
-  for (const [id, snap] of Object.entries(activitySnapshots)) {
-    let content = snap.content ? JSON.parse(JSON.stringify(snap.content)) : {};
-    const deltas = activityDeltas[id] || [];
-    for (const ops of deltas) {
-      content = applyJsonPatch(content, ops);
-    }
+  for (const [id, activity] of activities) {
     groups.push({
-      type: 'other',
-      title: `Activity: ${snap.activityType || '?'}`,
-      id: id,
-      result: content,
-      resultType: 'json',
-      deltaCount: deltas.length,
-      completed: true,
-      events: [],
-      timestamp: activityFirstTs[id] !== undefined ? activityFirstTs[id] : 0,
+      type: 'other', title: 'Activity: ' + (activity.snapshot.activityType || '?'),
+      id, timestamp: activity.timestamp, events: [], completed: true, resultType: 'json',
+      result: applyPatches(activity.snapshot.content ?? {}, activity.patches),
+      deltaCount: activity.patches.length,
     });
   }
-
-  // Custom extension events: AG-UI CUSTOM events and vendor-specific types
-  // matched structurally. One card per event; the value (or the whole
-  // payload when there is no `value` key) is rendered as a JSON tree.
-  for (const evt of customEvents) {
-    const d = evt.data;
-    const label = d.type === 'CUSTOM' ? (d.name || '?') : d.type;
-    groups.push({
-      type: 'custom',
-      title: `Custom: ${label}`,
-      id: (d.name || d.type || 'custom') + '#' + (evt.index + 1),
-      result: d.value !== undefined ? d.value : d,
-      resultType: 'json',
-      deltaCount: 0,
-      completed: true,
-      events: [evt],
-      timestamp: evt.timestamp,
-    });
-  }
-
-  // --- History merge ---
-  // A live group with the same type+id (toolCallId / messageId) folds into
-  // its history group instead of duplicating. Which histories participate
-  // depends on the connection filter (see includedHistories above): all of
-  // them when unfiltered, the selected entry alone for history connections,
-  // or just the same-session histories for a stream connection.
-  const historyGroups = [];
-  for (const h of includedHistories) {
-    for (const g of h.groups) historyGroups.push(g);
-  }
-
-  const liveIndexByKey = new Map();
-  groups.forEach((g, i) => liveIndexByKey.set(g.type + '|' + g.id, i));
-  const consumed = new Set();
-  const merged = [];
-  for (const hg of historyGroups) {
-    const li = liveIndexByKey.get(hg.type + '|' + hg.id);
-    if (li === undefined) {
-      merged.push(hg);
-      continue;
-    }
-    const live = groups[li];
-    // Fold into a COPY — computeAggregated re-runs on every render, so
-    // mutating the persisted state.histories entries would re-concat the
-    // same live events on every pass.
-    merged.push({
-      ...hg,
-      events: hg.events.concat(live.events),
-      result: live.result || hg.result,
-      toolResult: live.toolResult !== null && live.toolResult !== undefined ? live.toolResult : hg.toolResult,
-      deltaCount: hg.deltaCount + live.deltaCount,
-      mergedWithLive: true,
-    });
-    consumed.add(li);
-  }
-  merged.push(...groups.filter((_, i) => !consumed.has(i)));
-
-  // Every group now carries a real `timestamp` (its first constituent
-  // event's time, or the history part's time). Sort once, across history
-  // and live groups together, so interleaved text/tool/reasoning/custom
-  // cards render in the order they actually happened instead of being
-  // bucketed by type. Array#sort is stable, so exact ties keep their
-  // insertion order.
-  merged.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
-
-  return merged;
+  return mergeHistory(groups, session.histories);
 }
 
-// --- JSON Patch (RFC 6902) minimal implementation ---
-function applyJsonPatch(doc, ops) {
-  if (!Array.isArray(ops)) return doc;
-  let result = JSON.parse(JSON.stringify(doc));
-  for (const op of ops) {
-    const path = op.path.split('/').filter(Boolean).map(s => s.replace(/~1/g, '/').replace(/~0/g, '~'));
-    switch (op.op) {
-      case 'add':
-      case 'replace':
-        setPath(result, path, op.value);
-        break;
-      case 'remove':
-        removePath(result, path);
-        break;
+// 仅在会话内配对。没有公共 messageId 的历史文本，按同轮、同角色、同正文逐条抵消。
+function mergeHistory(live, histories) {
+  if (!histories.length) return live;
+  const byKey = new Map();
+  const tools = AGUIHistory.createToolIndex();
+  const used = new Set();
+  function identity(group) {
+    if (group.type === 'text' || group.type === 'reasoning') {
+      if (!group.runId || !group.completed || !group.result) return null;
+      return JSON.stringify([group.type, group.runId, group.role, group.result.trim()]);
+    }
+    return JSON.stringify([group.type, group.id]);
+  }
+  for (const group of live) {
+    if (group.type === 'tool') {
+      tools.add(group);
+      continue;
+    }
+    const key = identity(group);
+    if (!key) continue;
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(group);
+  }
+  const merged = [];
+  for (const history of histories) {
+    for (const saved of history.groups) {
+      const current = saved.type === 'tool'
+        ? tools.find(saved.id, saved.runId) : byKey.get(identity(saved))?.shift();
+      if (!current || used.has(current)) {
+        merged.push({ ...saved });
+        continue;
+      }
+      used.add(current);
+      const group = {
+        ...saved, mergedWithLive: true, events: current.events, deltaCount: current.deltaCount,
+      };
+      if (saved.type === 'tool') {
+        if (current.result !== '') group.result = current.result;
+        if (current.toolResult != null) {
+          group.toolResult = current.toolResult;
+          group.status = saved.completed ? saved.status : 'done';
+          group.completed = true;
+        }
+        if (saved.toolName === '?') {
+          group.title = current.title;
+          group.toolName = current.toolName;
+        }
+      } else if (saved.type === 'subagent') {
+        const latest = saved.completed && !current.completed ? saved : current;
+        group.status = latest.status;
+        group.completed = latest.completed;
+        group.result = { ...saved.result, ...current.result, status: latest.status };
+        if (!current.result.toolCalls.length) group.result.toolCalls = saved.result.toolCalls;
+        group.title = 'SubAgent: ' + (group.result.agentDisplayName || group.result.agentName || saved.id);
+      }
+      merged.push(group);
+    }
+  }
+  return merged.concat(live.filter(group => !used.has(group)));
+}
+
+// 每份快照只复制一次，补丁的值也要复制，避免后续操作改写原始事件。
+function applyPatches(snapshot, batches) {
+  if (!batches.length) return snapshot;
+  let result = structuredClone(snapshot);
+  for (const ops of batches) {
+    if (!Array.isArray(ops)) continue;
+    for (const op of ops) {
+      if (!op || !['add', 'replace', 'remove'].includes(op.op)) continue;
+      if (op.path === '') {
+        result = op.op === 'remove' ? null : structuredClone(op.value);
+        continue;
+      }
+      if (typeof op.path !== 'string' || !op.path.startsWith('/')) continue;
+      const path = op.path.slice(1).split('/').map(key => key.replace(/~1/g, '/').replace(/~0/g, '~'));
+      const last = path.pop();
+      let parent = result;
+      // 页面提供的路径只能遍历自有属性，禁止沿原型链写入。
+      for (const key of path) {
+        if (!parent || typeof parent !== 'object' || !Object.hasOwn(parent, key)) {
+          parent = null;
+          break;
+        }
+        parent = parent[key];
+      }
+      if (!parent || typeof parent !== 'object') continue;
+      if (Array.isArray(parent)) {
+        const index = last === '-' && op.op === 'add' ? parent.length
+          : /^(0|[1-9]\d*)$/.test(last) ? Number(last) : -1;
+        if (index < 0 || index > parent.length) continue;
+        if (op.op === 'add') parent.splice(index, 0, structuredClone(op.value));
+        else if (op.op === 'remove') parent.splice(index, 1);
+        else if (index < parent.length) parent[index] = structuredClone(op.value);
+      } else if (op.op === 'remove') {
+        delete parent[last];
+      } else if (last !== '__proto__') {
+        parent[last] = structuredClone(op.value);
+      }
     }
   }
   return result;
-}
-
-function setPath(obj, path, value) {
-  if (path.length === 0) return;
-  let current = obj;
-  for (let i = 0; i < path.length - 1; i++) {
-    const key = Array.isArray(current) ? parseInt(path[i]) : path[i];
-    if (current[key] === undefined) current[key] = {};
-    current = current[key];
-  }
-  const lastKey = Array.isArray(current) ? parseInt(path[path.length - 1]) : path[path.length - 1];
-  if (Array.isArray(current) && lastKey === '-') {
-    current.push(value);
-  } else {
-    current[lastKey] = value;
-  }
-}
-
-function removePath(obj, path) {
-  if (path.length === 0) return;
-  let current = obj;
-  for (let i = 0; i < path.length - 1; i++) {
-    const key = Array.isArray(current) ? parseInt(path[i]) : path[i];
-    current = current[key];
-    if (current === undefined) return;
-  }
-  const lastKey = path[path.length - 1];
-  if (Array.isArray(current)) {
-    current.splice(parseInt(lastKey), 1);
-  } else {
-    delete current[lastKey];
-  }
 }
 
 // --- Lightweight Markdown Rendering ---
@@ -1019,7 +1121,7 @@ function renderMarkdown(text) {
   });
 
   // Unordered list items: - ... or * ...
-  html = html.replace(/^[\-\*] (.+)$/gm, '<div class="md-li">$1</div>');
+  html = html.replace(/^[-*] (.+)$/gm, '<div class="md-li">$1</div>');
 
   // Ordered list items: 1. ...
   html = html.replace(/^\d+\. (.+)$/gm, '<div class="md-li md-oli">$1</div>');
@@ -1036,7 +1138,15 @@ function renderMarkdown(text) {
 // Keeping detail rendering out of the list means a live event batch that
 // rebuilds the list can never blow away an open detail view.
 function aggCardKey(g) {
-  return g.type + '|' + g.id;
+  return g.cardKey || g.type + '|' + g.id;
+}
+
+function cardContext(g) {
+  const labels = [];
+  if (g.sessionId != null) labels.push('session:' + g.sessionId);
+  if (g.runId) labels.push('run:' + shorten(g.runId));
+  if (g.parentToolCallId) labels.push('parent:' + shorten(g.parentToolCallId));
+  return labels.map(label => `<span>${escapeHTML(label)}</span>`).join(' ');
 }
 
 function buildAggDetailHTML(g) {
@@ -1046,7 +1156,7 @@ function buildAggDetailHTML(g) {
     g.type === 'reasoning' ? 'REASONING_MESSAGE_START' :
     g.type === 'state' ? 'STATE_SNAPSHOT' : 'RAW'
   );
-  const roleLabel = g.role ? ` (${g.role})` : '';
+  const roleLabel = g.role ? ` (${escapeHTML(g.role)})` : '';
 
   // Render result based on type
   let resultHTML;
@@ -1071,6 +1181,11 @@ function buildAggDetailHTML(g) {
 
   // View Raw: full data structure
   const rawData = { type: g.type, title: g.title, id: g.id };
+  if (g.sessionId != null) rawData.sessionId = g.sessionId;
+  if (g.runId) rawData.runId = g.runId;
+  if (g.status) rawData.status = g.status;
+  if (g.parentToolCallId) rawData.parentToolCallId = g.parentToolCallId;
+  if (g.toolOutcome) rawData.toolOutcome = g.toolOutcome;
   if (g.role) rawData.role = g.role;
   rawData.completed = g.completed;
   rawData.deltaCount = g.deltaCount;
@@ -1087,7 +1202,7 @@ function buildAggDetailHTML(g) {
     <div class="agg-section">
       <div class="agg-section-title">Raw Events (${g.events.length}):</div>
       <div class="agg-delta-list">
-        ${g.events.map(e => `<div class="agg-delta-item">#${e.index + 1} ${e.data.type}${e.data.delta ? ': ' + escapeHTML(truncate(typeof e.data.delta === 'string' ? e.data.delta : JSON.stringify(e.data.delta), 60)) : ''}</div>`).join('')}
+        ${g.events.map(e => `<div class="agg-delta-item">#${e.index + 1} ${escapeHTML(e.data.type)} ${escapeHTML(truncate(getEventSummary(e), 90))}</div>`).join('')}
       </div>
     </div>` : '';
 
@@ -1098,7 +1213,7 @@ function buildAggDetailHTML(g) {
       <span>${highlightToolName(g.title, g.toolName)}${roleLabel}</span>
     </div>
     <div class="agg-detail-meta">
-      id:${shorten(g.id)}${g.timestamp ? ` &middot; ${formatTime(g.timestamp)}` : ''} &middot; ${renderStatusBadge(g)} ${g.deltaCount} deltas
+      id:${escapeHTML(shorten(g.id))} ${cardContext(g)}${g.timestamp ? ` &middot; ${formatTime(g.timestamp)}` : ''} &middot; ${renderStatusBadge(g)} ${g.deltaCount} deltas
     </div>
     <div class="agg-section">
       <div class="agg-section-title">Aggregated Result:</div>
@@ -1157,12 +1272,57 @@ function selectAggregatedItem(key, groups) {
   showAggDetail(groups.find(g => aggCardKey(g) === key) || null);
 }
 
+// 先还原完整结果再筛选，防止过滤掉 START、参数或返回值导致卡片内容残缺。
+function cardMatch(group, query) {
+  const status = group.status || (group.completed ? 'done' : 'running');
+  const source = group.mergedWithLive ? 'history+live' : group.source || 'live';
+  const fields = [group.title, group.result, group.toolResult, group.type, group.role,
+    'id:' + group.id, group.toolOutcome, status, source];
+  if (group.sessionId != null) fields.push('session:' + group.sessionId);
+  if (group.runId) fields.push('run:' + group.runId);
+  if (group.parentToolCallId) fields.push('parent:' + group.parentToolCallId);
+  for (const value of fields) {
+    const preview = matchPreview(value, query);
+    if (preview) return preview;
+  }
+  for (const event of group.events) {
+    const preview = matchPreview(event.data, query);
+    if (preview) return preview;
+  }
+  return '';
+}
+
+function latestHistoryFailure() {
+  for (let index = state.events.length - 1; index >= 0; index--) {
+    const evt = state.events[index];
+    if (state.filterConnection && evt.connection !== state.filterConnection) continue;
+    if (evt.data.type === 'HISTORY_LOADED') return null;
+    if (evt.data.type === 'HISTORY_CAPTURE_FAILED') return evt.data.reason;
+  }
+  return null;
+}
+
 function renderAggregated() {
   const container = document.getElementById('aggregatedList');
-  const groups = computeAggregated();
+  const all = currentGroups();
+  const query = state.searchQuery.trim().toLowerCase();
+  const matches = new Map();
+  const groups = all.filter(group => {
+    if (state.filterGroup && group.type !== state.filterGroup) return false;
+    if (!query) return true;
+    const preview = cardMatch(group, query);
+    if (!preview) return false;
+    matches.set(group, preview);
+    return true;
+  });
+  state.visibleCards = groups.length;
+  state.totalCards = all.length;
+  updateStatusbar();
 
   if (groups.length === 0) {
-    container.innerHTML = '<div class="detail-placeholder">No aggregated data yet</div>';
+    const failure = !all.length && latestHistoryFailure();
+    container.innerHTML = '<div class="detail-placeholder">' +
+      (all.length ? 'No matching cards' : failure ? escapeHTML(failure) : 'No aggregated data yet') + '</div>';
     state.selectedAggKey = null;
     showAggDetail(null);
     return;
@@ -1176,7 +1336,7 @@ function renderAggregated() {
       g.type === 'reasoning' ? 'REASONING_MESSAGE_START' :
       g.type === 'state' ? 'STATE_SNAPSHOT' : 'RAW'
     );
-    const roleLabel = g.role ? ` (${g.role})` : '';
+    const roleLabel = g.role ? ` (${escapeHTML(g.role)})` : '';
     const selected = state.selectedAggKey === key ? ' selected' : '';
 
     return `<div class="agg-card${selected}" data-card-key="${escapeHTML(key)}">
@@ -1185,8 +1345,10 @@ function renderAggregated() {
         ${g.source === 'history' ? `<span class="agg-history-badge">${g.mergedWithLive ? 'HISTORY+LIVE' : 'HISTORY'}</span>` : ''}
         <span class="agg-card-title-text">${highlightToolName(g.title, g.toolName)}${roleLabel}</span>
       </div>
+      ${matches.has(g) ? `<div class="match-preview">${matches.get(g)}</div>` : ''}
       <div class="agg-card-meta">
-        <span>id:${shorten(g.id)}</span>
+        <span>id:${escapeHTML(shorten(g.id))}</span>
+        ${cardContext(g)}
         ${g.timestamp ? `<span class="agg-card-time">${formatTime(g.timestamp)}</span>` : ''}
         ${renderStatusBadge(g)} ${g.deltaCount} deltas
       </div>
@@ -1200,7 +1362,9 @@ function renderAggregated() {
   // Keep the detail pane in sync with a still-streaming selected item
   // instead of dropping the selection on every live re-render.
   if (state.selectedAggKey) {
-    showAggDetail(groups.find(g => aggCardKey(g) === state.selectedAggKey) || null);
+    const selected = groups.find(g => aggCardKey(g) === state.selectedAggKey);
+    if (!selected) state.selectedAggKey = null;
+    showAggDetail(selected);
   }
 }
 
@@ -1209,13 +1373,23 @@ function updateConnectionFilter() {
   const select = document.getElementById('connectionFilter');
   const current = select.value;
   select.innerHTML = '<option value="">All Connections</option>' +
-    state.connections.map(c => `<option value="${escapeHTML(c)}">${escapeHTML(c)}</option>`).join('');
+    state.connections.map(c => {
+      const route = sessionRoute(c);
+      const label = route ? '#' + route.id + ' · ' + c : c;
+      return `<option value="${escapeHTML(c)}">${escapeHTML(label)}</option>`;
+    }).join('');
   select.value = current;
   document.getElementById('connectionCount').textContent = `${state.connections.length} connections`;
 }
 
 function updateStatusbar() {
-  document.getElementById('eventCount').textContent = `${state.events.length} events`;
+  const dropped = state.dropped ? ` · ${state.dropped} dropped` : '';
+  const aggregated = state.activeTab === 'aggregated';
+  const visible = aggregated ? state.visibleCards : state.visibleEvents;
+  const total = aggregated ? state.totalCards : state.events.length;
+  const filtered = state.searchQuery || (aggregated ? state.filterGroup : state.filterType || state.filterConnection);
+  const count = filtered ? `${visible} / ${total}` : total;
+  document.getElementById('eventCount').textContent = `${count} ${aggregated ? 'cards' : 'events'}${dropped}`;
   document.getElementById('connectionCount').textContent = `${state.connections.length} connections`;
 }
 
@@ -1262,12 +1436,29 @@ function setupResizer(resizerId, paneId) {
   }
 }
 
-// --- Tab Switching ---
+function renderActiveView(startIndex = 0) {
+  if (state.activeTab === 'aggregated') renderAggregated();
+  else renderEventList(startIndex);
+}
+
+// 两个页签共享关键词和连接，事件类型与卡片类型各自保留。
 function setupTabs() {
+  const types = /** @type {HTMLSelectElement} */ (document.getElementById('typeFilter'));
+  const input = /** @type {HTMLInputElement} */ (document.getElementById('searchInput'));
+  const eventOptions = types.innerHTML;
+  const cardOptions = Object.entries({
+    '': 'All cards', text: 'Text', tool: 'Tool', reasoning: 'Reasoning',
+    subagent: 'SubAgent', state: 'State', custom: 'Custom', other: 'Activity',
+  }).map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
   document.querySelectorAll('.tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const tab = btn.dataset.tab;
       state.activeTab = tab;
+      const aggregated = tab === 'aggregated';
+      types.innerHTML = aggregated ? cardOptions : eventOptions;
+      types.value = aggregated ? state.filterGroup : state.filterType;
+      input.placeholder = aggregated ? 'Search cards…' : 'Search events…';
+      renderActiveView();
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
       document.querySelectorAll('.tab-content').forEach(c => c.classList.toggle('active', c.dataset.tab === tab));
     });
@@ -1276,6 +1467,12 @@ function setupTabs() {
 
 // --- Event Handlers ---
 function setupEventHandlers() {
+  document.getElementById('eventList').addEventListener('click', event => {
+    if (!(event.target instanceof Element)) return;
+    const row = event.target.closest('.event-item');
+    if (row) selectEvent(Number(row.getAttribute('data-index')));
+  });
+
   document.getElementById('clearBtn').addEventListener('click', () => {
     resetCapture({ drainPageQueue: true });
   });
@@ -1283,23 +1480,29 @@ function setupEventHandlers() {
   document.getElementById('aggDetailClose').addEventListener('click', closeAggDetail);
 
   document.getElementById('typeFilter').addEventListener('change', (e) => {
-    state.filterType = e.target.value;
-    renderEventList();
+    const value = /** @type {HTMLSelectElement} */ (e.target).value;
+    if (state.activeTab === 'aggregated') state.filterGroup = value;
+    else state.filterType = value;
+    renderActiveView();
   });
 
   document.getElementById('connectionFilter').addEventListener('change', (e) => {
-    state.filterConnection = e.target.value;
-    renderEventList();
-    renderAggregated();
+    state.filterConnection = /** @type {HTMLSelectElement} */ (e.target).value;
+    state.selectedAggKey = null;
+    showAggDetail(null);
+    renderActiveView();
   });
 
   let searchTimeout;
-  document.getElementById('searchInput').addEventListener('input', (e) => {
+  const search = /** @type {HTMLInputElement} */ (document.getElementById('searchInput'));
+  search.addEventListener('input', () => {
     clearTimeout(searchTimeout);
-    searchTimeout = setTimeout(() => {
-      state.searchQuery = e.target.value;
-      renderEventList();
-    }, 200);
+    const applySearch = () => {
+      state.searchQuery = search.value.trim();
+      renderActiveView();
+    };
+    if (search.value.trim()) searchTimeout = setTimeout(applySearch, 120);
+    else applySearch();
   });
 
   document.getElementById('historyToggle').addEventListener('change', applyHistoryToggle);
@@ -1327,9 +1530,7 @@ function setupEventHandlers() {
           payload: json,
           timestamp: Date.now(),
         });
-        renderEventList();
-        renderAggregated();
-        updateStatusbar();
+        renderActiveView();
       } catch (err) {
         document.getElementById('eventCount').textContent = 'Import failed: ' + err.message;
       }

@@ -21,7 +21,7 @@
       <input type="file" id="importFile" accept=".json,application/json" style="display:none">
     </div>
     <div class="toolbar-right">
-      <select id="typeFilter">
+      <select id="typeFilter" aria-label="Filter by type">
         <option value="">All Types</option>
         <optgroup label="Lifecycle">
           <option value="RUN_STARTED">RUN_STARTED</option>
@@ -34,12 +34,14 @@
           <option value="TEXT_MESSAGE_START">TEXT_MESSAGE_START</option>
           <option value="TEXT_MESSAGE_CONTENT">TEXT_MESSAGE_CONTENT</option>
           <option value="TEXT_MESSAGE_END">TEXT_MESSAGE_END</option>
+          <option value="TEXT_MESSAGE_CHUNK">TEXT_MESSAGE_CHUNK</option>
         </optgroup>
         <optgroup label="Tool Call">
           <option value="TOOL_CALL_START">TOOL_CALL_START</option>
           <option value="TOOL_CALL_ARGS">TOOL_CALL_ARGS</option>
           <option value="TOOL_CALL_END">TOOL_CALL_END</option>
           <option value="TOOL_CALL_RESULT">TOOL_CALL_RESULT</option>
+          <option value="TOOL_CALL_CHUNK">TOOL_CALL_CHUNK</option>
         </optgroup>
         <optgroup label="State">
           <option value="STATE_SNAPSHOT">STATE_SNAPSHOT</option>
@@ -51,16 +53,28 @@
           <option value="REASONING_MESSAGE_START">REASONING_MESSAGE_START</option>
           <option value="REASONING_MESSAGE_CONTENT">REASONING_MESSAGE_CONTENT</option>
           <option value="REASONING_MESSAGE_END">REASONING_MESSAGE_END</option>
+          <option value="REASONING_MESSAGE_CHUNK">REASONING_MESSAGE_CHUNK</option>
+          <option value="REASONING_ENCRYPTED_VALUE">REASONING_ENCRYPTED_VALUE</option>
           <option value="REASONING_END">REASONING_END</option>
+          <option value="THINKING_START">THINKING_START</option>
+          <option value="THINKING_TEXT_MESSAGE_START">THINKING_TEXT_MESSAGE_START</option>
+          <option value="THINKING_TEXT_MESSAGE_CONTENT">THINKING_TEXT_MESSAGE_CONTENT</option>
+          <option value="THINKING_TEXT_MESSAGE_END">THINKING_TEXT_MESSAGE_END</option>
+          <option value="THINKING_END">THINKING_END</option>
         </optgroup>
         <optgroup label="Other">
           <option value="ACTIVITY_SNAPSHOT">ACTIVITY_SNAPSHOT</option>
           <option value="ACTIVITY_DELTA">ACTIVITY_DELTA</option>
           <option value="RAW">RAW</option>
           <option value="CUSTOM">CUSTOM</option>
+          <option value="HISTORY_LOADED">HISTORY_LOADED</option>
+          <option value="HISTORY_CAPTURE_FAILED">HISTORY_CAPTURE_FAILED</option>
+          <option value="STREAM_ERROR">STREAM_ERROR</option>
+          <option value="STREAM_DISCONNECT">STREAM_DISCONNECT</option>
+          <option value="PAGE_NAVIGATED">PAGE_NAVIGATED</option>
         </optgroup>
       </select>
-      <input type="text" id="searchInput" placeholder="Search events...">
+      <input type="search" id="searchInput" placeholder="Search events…" autocomplete="off" aria-label="Search events and cards">
     </div>
   </div>
 
@@ -105,7 +119,7 @@
       <span id="connectionCount">0 connections</span>
     </div>
     <div class="statusbar-right">
-      <select id="connectionFilter">
+      <select id="connectionFilter" aria-label="Filter by connection">
         <option value="">All Connections</option>
       </select>
     </div>
